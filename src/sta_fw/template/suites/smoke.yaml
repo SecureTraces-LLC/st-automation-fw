@@ -1,0 +1,3 @@
+name: Smoke
+include:
+  - service/health

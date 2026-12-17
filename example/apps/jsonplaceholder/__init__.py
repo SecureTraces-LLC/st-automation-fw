@@ -1,0 +1,1 @@
+"""The JSONPlaceholder practice API."""

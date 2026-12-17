@@ -1,0 +1,14 @@
+[project]
+name = "example-cases"
+version = "0.1.0"
+requires-python = ">=3.15"
+dependencies = ["st-automation-fw==0.1.0"]
+
+[tool.uv.sources]
+st-automation-fw = { path = "..", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["workflows"]
+# The cache provider would write .pytest_cache into this repo.
+addopts = "--strict-markers --strict-config -p no:cacheprovider"
+filterwarnings = ["error"]

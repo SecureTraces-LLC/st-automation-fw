@@ -1,0 +1,21 @@
+"""Actions for the example API."""
+
+from sta_fw import App
+
+from .api import read_health
+
+
+class ExampleAPI(App):
+    """The example service, served locally from the project's sample files."""
+
+    def health_status_code(self) -> int:
+        """Get the health endpoint's HTTP status code."""
+        return read_health(self.api).status_code
+
+    def health_status(self) -> str:
+        """Read the service status from the health endpoint."""
+        response = read_health(self.api)
+        response.raise_for_status()
+        status = response.json()["status"]
+        assert isinstance(status, str)
+        return status

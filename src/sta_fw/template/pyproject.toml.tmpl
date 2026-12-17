@@ -1,0 +1,12 @@
+[project]
+name = "@PACKAGE_NAME@"
+version = "0.1.0"
+requires-python = ">=3.15"
+dependencies = ["st-automation-fw==@VERSION@"]
+
+[tool.uv.sources]
+st-automation-fw = { git = "https://github.com/SecureTraces-LLC/st-automation-fw", tag = "v@VERSION@" }
+
+[tool.pytest.ini_options]
+testpaths = ["workflows"]
+addopts = "--strict-markers --strict-config -p no:cacheprovider"

@@ -1,0 +1,573 @@
+"""History, local artifact opening, re-running failures and cleanup."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
+from functools import partial
+from pathlib import Path
+
+from nicegui import run, ui
+
+from sta_fw.cleanup import CleanupError, CleanupPlan, CleanupScope, apply_cleanup, plan_cleanup
+from sta_fw.config import Project
+from sta_fw.dashboard.catalogue_store import load_cases_snapshot
+from sta_fw.dashboard.display import format_case_counts, format_local_time
+from sta_fw.dashboard.history_store import (
+    HistoryFileError,
+    HistoryRun,
+    HistorySnapshot,
+    prepare_report_to_open,
+    read_history,
+    resolve_allure_report,
+    resolve_trace,
+    select_failed,
+)
+from sta_fw.dashboard.run_summary import RunSummaryPanel
+from sta_fw.dashboard.sources import (
+    HISTORY_READ_MESSAGE,
+    PageSourcesError,
+    load_page_sources,
+)
+from sta_fw.dashboard.widgets import (
+    ShellRenderer,
+    TextTag,
+    focus,
+    heading,
+    labelled_date,
+    labelled_select,
+    page_heading,
+    set_project_title,
+    status_line,
+    text_list,
+    time_tag,
+)
+from sta_fw.database import DatabaseError, database_path
+from sta_fw.files import PathOutsideBaseError
+from sta_fw.folders import Folders
+from sta_fw.masking import Masker
+from sta_fw.publish import import_published_runs
+from sta_fw.runs import current_machine
+
+_PAGE_SIZE = 20
+_SHARING_STATUS = {
+    "not published": "Not yet shared to the output folder",
+    "published": "Shared to the output folder",
+    "files removed": "Report files removed",
+}
+_IMPORT_STATUS = {
+    "syncing": "Waiting for files",
+    "damaged": "Files could not be verified",
+    "conflict": "Two runs have the same ID",
+}
+_PANEL_CLASS = "sta-panel w-full"
+
+
+@dataclass(frozen=True)
+class _HistoryView:
+    project: Project
+    folders: Folders
+    snapshot: HistorySnapshot
+    allure_available: set[str]
+    sync_failed: bool
+    masker: Masker
+
+
+def _load_view(project_root: Path, page: int, *, sync: bool) -> _HistoryView:
+    sources = load_page_sources(project_root)
+    project, folders = sources.project, sources.folders
+    sync_failed = False
+    if sync:
+        try:
+            import_published_runs(project, folders)
+        except DatabaseError, sqlite3.Error, OSError:
+            sync_failed = True
+    snapshot = read_history(sources.db_path, page=page, size=_PAGE_SIZE)
+    available: set[str] = set()
+    for entry in snapshot.runs:
+        try:
+            resolve_allure_report(folders, entry, project.settings.name)
+        except OSError, ValueError:
+            continue
+        available.add(entry.run_id)
+    return _HistoryView(project, folders, snapshot, available, sync_failed, sources.masker)
+
+
+def _folder_count(count: int, kind: str = "run") -> str:
+    return f"{count} {kind} folder" + ("" if count == 1 else "s")
+
+
+def _cleanup_count(plan: CleanupPlan) -> str:
+    counts = [_folder_count(plan.count)] if plan.count or not plan.months else []
+    if plan.months:
+        counts.append(_folder_count(len(plan.months), "empty month"))
+    return " and ".join(counts)
+
+
+def _apply_cleanup(plan: CleanupPlan) -> tuple[int, int]:
+    removed = apply_cleanup(plan)
+    return len(removed), sum(not folder.exists(follow_symlinks=False) for folder in plan.months)
+
+
+def _focus_heading(element: ui.element) -> None:
+    element.props["tabindex"] = "-1"
+    focus(element)
+
+
+class _HistoryPage:
+    def __init__(
+        self, project_root: Path, title: ui.label, file_opener: Callable[[Path], None]
+    ) -> None:
+        self.project_root = project_root
+        self.title = title
+        self.file_opener = file_opener
+        self.view: _HistoryView | None = None
+        self.busy = False
+        self.rerun_buttons: list[ui.button] = []
+        self.summary_opener: ui.button | None = None
+
+    def build(self) -> None:
+        with ui.element("div").classes("sta-page"):
+            page_heading("History", "Review past runs, open reports, or run failed cases again.")
+            with ui.row().classes("items-center gap-3"):
+                self.refresh_button = ui.button("Refresh history", on_click=self.sync_history)
+                self.cleanup_button = ui.button("Clean up", on_click=self.open_cleanup).props(
+                    "outline"
+                )
+                self.status = status_line("Loading run history…").classes("sta-detail")
+            self.cleanup_box = ui.element("section").classes(_PANEL_CLASS)
+            self.cleanup_box.props["aria-label"] = "Clean up run files"
+            self.cleanup_box.set_visibility(False)
+            self.summary_box = ui.element("section").classes(_PANEL_CLASS)
+            self.summary_box.props["aria-labelledby"] = "sta-summary-heading"
+            self.summary_box.set_visibility(False)
+            self.issues_box = ui.column().classes("sta-section sta-empty-group")
+            with (
+                ui.element("section")
+                .classes("sta-section")
+                .props('aria-labelledby="sta-history-runs"')
+            ):
+                heading("Past runs", 3).props('id="sta-history-runs"')
+                self.runs_box = ui.column().classes("w-full min-w-0 gap-3")
+            with ui.row().classes("items-center gap-3") as self.paging:
+                self.previous = ui.button("Previous page", on_click=self.previous_page).props(
+                    "outline"
+                )
+                self.page_text = ui.label("")
+                self.next = ui.button("Next page", on_click=self.next_page).props("outline")
+        self.set_busy(False)
+        ui.timer(0.05, self.refresh, once=True)
+
+    def set_status(self, message: str) -> None:
+        if not self.status.is_deleted:
+            self.status.set_text(message)
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        if self.status.is_deleted:
+            return
+        self.refresh_button.set_enabled(not busy)
+        self.cleanup_button.set_enabled(not busy and self.view is not None)
+        for button in self.rerun_buttons:
+            button.set_enabled(not busy)
+        snapshot = HistorySnapshot() if self.view is None else self.view.snapshot
+        self.paging.set_visibility(snapshot.total > _PAGE_SIZE)
+        self.previous.set_enabled(not busy and snapshot.page > 0)
+        self.next.set_enabled(not busy and (snapshot.page + 1) * _PAGE_SIZE < snapshot.total)
+
+    async def sync_history(self) -> None:
+        await self.refresh(sync=True)
+
+    async def previous_page(self) -> None:
+        if self.view is not None:
+            await self.refresh(self.view.snapshot.page - 1)
+
+    async def next_page(self) -> None:
+        if self.view is not None:
+            await self.refresh(self.view.snapshot.page + 1)
+
+    async def refresh(
+        self, page: int = 0, *, sync: bool = False, announcement: str | None = None
+    ) -> None:
+        if self.busy:
+            return
+        if self.summary_box.visible:
+            self.close_summary()
+        if sync and self.cleanup_box.visible:
+            self.close_cleanup()
+        self.set_busy(True)
+        self.set_status(announcement or "Loading run history…")
+        try:
+            view = await run.io_bound(_load_view, self.project_root, page, sync=sync)
+            if self.status.is_deleted:
+                return
+            self.view = view
+            set_project_title(
+                self.title, view.masker.mask_whole(view.project.settings.name), "History"
+            )
+            self.render_runs(view)
+            snapshot = view.snapshot
+            offset = snapshot.page * _PAGE_SIZE
+            shown = (
+                f"Showing runs {offset + 1} to {offset + len(snapshot.runs)} of {snapshot.total}."
+            )
+            message = announcement or (
+                shown if snapshot.runs else "No past runs yet. Go to Cases to start one."
+            )
+            if view.sync_failed:
+                message += " Could not load shared runs. Select Refresh history to try again."
+            self.set_status(message)
+        except (PageSourcesError, DatabaseError, sqlite3.Error, OSError, ValueError) as exc:
+            detail = exc.message if isinstance(exc, PageSourcesError) else HISTORY_READ_MESSAGE
+            if isinstance(exc, PageSourcesError) and not self.title.is_deleted:
+                set_project_title(self.title, exc.title, "History")
+            self.set_status(f"{announcement} {detail}" if announcement else detail)
+        finally:
+            self.set_busy(False)
+
+    def render_runs(self, view: _HistoryView) -> None:
+        snapshot = view.snapshot
+        self.runs_box.clear()
+        self.issues_box.clear()
+        self.rerun_buttons.clear()
+        if snapshot.issues:
+            with self.issues_box:
+                heading("Problems opening shared runs", 3)
+                text_list(
+                    [
+                        view.masker.mask_whole(
+                            f"{_IMPORT_STATUS.get(issue.state, issue.state.capitalize())}"
+                            f" ({issue.month}/{issue.run_id}). "
+                            f"{issue.reason}"
+                        )
+                        for issue in snapshot.issues
+                    ]
+                ).classes("break-words w-full")
+        with self.runs_box:
+            for entry in snapshot.runs:
+                self.render_run(view, entry)
+        page_count = (snapshot.total + _PAGE_SIZE - 1) // _PAGE_SIZE
+        self.page_text.set_text(f"Page {snapshot.page + 1} of {page_count}")
+
+    def render_run(self, view: _HistoryView, entry: HistoryRun) -> None:
+        mask = view.masker.mask_whole
+        with ui.element("article").classes(_PANEL_CLASS):
+            with (
+                ui.row()
+                .classes("gap-x-4 gap-y-1 w-full items-baseline")
+                .props('role="heading" aria-level="4"')
+            ):
+                time_tag(entry.started_at).classes("sta-detail")
+                ui.label(
+                    mask(entry.selection) if entry.selection else "Case selection not recorded"
+                )
+                ui.label(entry.state.capitalize())
+            with ui.row().classes("gap-x-4 gap-y-1 w-full sta-detail"):
+                ui.label(f"Environment: {mask(entry.environment)}").classes("min-w-0")
+                computer = mask(entry.machine)
+                if entry.source != "own":
+                    location = f"Imported from {computer}"
+                elif entry.machine == current_machine():
+                    location = "Ran on this computer"
+                else:
+                    location = f"Ran on {computer}"
+                ui.label(location).classes("min-w-0")
+            ui.label(f"Cases: {format_case_counts(entry.counts)}")
+            ui.label(_SHARING_STATUS.get(entry.publish_state, entry.publish_state))
+            ui.label(f"Run ID: {entry.run_id}").classes("sta-mono sta-detail")
+            with ui.row().classes("items-center gap-2"):
+                if entry.publish_state == "published" and entry.publication_issue:
+                    ui.label("See Problems opening shared runs for details about this report.")
+                elif entry.publish_state != "files removed":
+                    self.file_button(
+                        "Open run report",
+                        entry,
+                        partial(
+                            prepare_report_to_open, view.folders, entry, view.project.settings.name
+                        ),
+                        primary=True,
+                    )
+                    if entry.run_id in view.allure_available:
+                        self.file_button(
+                            "Open Allure report",
+                            entry,
+                            partial(
+                                prepare_report_to_open,
+                                view.folders,
+                                entry,
+                                view.project.settings.name,
+                                allure=True,
+                            ),
+                        )
+                if entry.can_rerun:
+                    button = ui.button("Run failed cases again").props("outline")
+                    button.on("click", partial(self.rerun_failed, entry, button))
+                    button.props["aria-label"] = f"Run failed cases again ({entry.run_id})"
+                    self.rerun_buttons.append(button)
+            if entry.run_id not in view.allure_available:
+                reason = mask(entry.allure_reason or "No report file found.")
+                ui.label(f"Allure report unavailable. {reason}").classes("sta-detail")
+            if entry.traces:
+                with ui.element("details").classes("w-full"):
+                    TextTag("summary", "Saved browser recordings (traces)").classes(
+                        "cursor-pointer py-1"
+                    )
+                    with ui.column().classes("gap-2 w-full min-w-0"):
+                        for trace in entry.traces:
+                            self.file_button(
+                                f"Open recording {Path(trace).name}",
+                                entry,
+                                partial(resolve_trace, view.folders, entry, trace),
+                            ).classes("max-w-full sta-mono")
+
+    def file_button(
+        self, label: str, entry: HistoryRun, resolve: Callable[[], Path], *, primary: bool = False
+    ) -> ui.button:
+        button = ui.button(label, on_click=partial(self.open_file, resolve))
+        if not primary:
+            button.props("outline")
+        button.props["aria-label"] = f"{label} ({entry.run_id})"
+        return button
+
+    async def open_file(self, resolve: Callable[[], Path]) -> None:
+        def open_from_disk() -> None:
+            self.file_opener(resolve())
+
+        try:
+            await run.io_bound(open_from_disk)
+        except FileNotFoundError:
+            self.set_status("Could not find the file. Refresh history before trying again.")
+        except PathOutsideBaseError, HistoryFileError, ValueError:
+            self.set_status(
+                "Could not verify or find this run file. Refresh history for the latest details."
+            )
+        except OSError:
+            self.set_status(
+                "Could not open the file. Check that this computer has an app that can open it."
+            )
+        else:
+            self.set_status("Asked this computer to open the file.")
+
+    async def rerun_failed(self, entry: HistoryRun, opener: ui.button) -> None:
+        if self.busy or self.view is None:
+            return
+        self.close_cleanup()
+        self.close_summary()
+        db_path = database_path(self.view.folders.work)
+        self.set_busy(True)
+        self.set_status("Checking which failed cases are still available…")
+        try:
+            catalogue = await run.io_bound(load_cases_snapshot, self.project_root)
+            if self.status.is_deleted:
+                return
+            if catalogue.error is not None or catalogue.project is None:
+                self.set_status(
+                    catalogue.error or "Fix the project settings in Setup, then try again."
+                )
+                return
+            cases = {case.pair: case for case in catalogue.cases}
+            selection = await run.io_bound(select_failed, db_path, entry.run_id, cases.keys())
+            if self.status.is_deleted:
+                return
+            RunSummaryPanel(
+                catalogue.project,
+                [cases[pair] for pair in selection.pairs],
+                f"Failed cases from run {entry.run_id}",
+                set_starting=self.set_busy,
+                cancel=self.close_summary,
+                environment=entry.environment,
+                missing=selection.missing,
+            ).open(self.summary_box)
+            self.summary_opener = opener
+        except DatabaseError, sqlite3.Error, OSError:
+            self.set_status("Could not load the failed cases. Refresh history and try again.")
+        finally:
+            self.set_busy(False)
+
+    def close_summary(self) -> None:
+        if self.busy:
+            return
+        self.summary_box.set_visibility(False)
+        self.summary_box.clear()
+        if self.summary_opener is not None:
+            focus(self.summary_opener)
+            self.summary_opener = None
+        self.set_status("Run summary closed.")
+
+    def open_cleanup(self) -> None:
+        if self.busy or self.view is None:
+            return
+        self.close_summary()
+        self.cleanup_box.clear()
+        with self.cleanup_box:
+            _CleanupPanel(self, self.view.project, self.view.folders).build()
+        self.cleanup_box.set_visibility(True)
+        self.set_status("Choose which run folders to check, then preview what would be deleted.")
+
+    def close_cleanup(self) -> None:
+        if self.cleanup_box.visible:
+            self.cleanup_box.set_visibility(False)
+            self.cleanup_box.clear()
+            focus(self.cleanup_button)
+
+
+class _CleanupPanel:
+    def __init__(self, page: _HistoryPage, project: Project, folders: Folders) -> None:
+        self.page = page
+        self.project = project
+        self.folders = folders
+        self.scope: CleanupScope = "local"
+        self.before = date.today().isoformat()
+        self.plan: CleanupPlan | None = None
+
+    def build(self) -> None:
+        title = heading("Clean up", 3)
+        with ui.row().classes("items-end gap-3"):
+            self.scope_control = labelled_select(
+                "Folders to check",
+                [("local", "Run files on this computer"), ("published", "Shared run folders")],
+                value=self.scope,
+                on_change=self.set_scope,
+            )
+            self.date_control = labelled_date(
+                "Runs before (local date)", value=self.before, on_change=self.set_before
+            )
+        with ui.row().classes("items-center gap-3"):
+            self.preview_button = ui.button("Preview folders", on_click=self.preview)
+            self.cancel_button = ui.button("Cancel clean up", on_click=self.cancel).props("outline")
+        self.details = ui.column().classes("w-full min-w-0 gap-2")
+        _focus_heading(title)
+
+    def set_scope(self, value: str) -> None:
+        match value:
+            case "local" | "published" as scope:
+                self.scope = scope
+                self.invalidate()
+
+    def set_before(self, value: str) -> None:
+        self.before = value
+        self.date_control.props["value"] = value
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        if self.plan is not None:
+            self.page.set_status(
+                "Your choices changed. Select Preview folders again before deleting."
+            )
+        self.plan = None
+        self.details.clear()
+
+    def lock(self, busy: bool) -> None:
+        self.page.set_busy(busy)
+        self.preview_button.set_enabled(not busy)
+        self.cancel_button.set_enabled(not busy)
+        for control in (self.scope_control, self.date_control):
+            control.props.set_bool("disabled", busy)
+
+    def cancel(self) -> None:
+        if not self.page.busy:
+            self.page.close_cleanup()
+            self.page.set_status("Clean up closed.")
+
+    async def preview(self) -> None:
+        if self.page.busy or self.details.is_deleted:
+            return
+        self.invalidate()
+        scope, raw_date = self.scope, self.before
+        try:
+            before = datetime.combine(date.fromisoformat(raw_date), time.min).astimezone()
+        except ValueError:
+            self.page.set_status("Enter a valid local date, then select Preview folders.")
+            return
+        self.lock(True)
+        self.page.set_status("Checking which folders can be deleted…")
+        try:
+            plan = await run.io_bound(
+                plan_cleanup, self.project, self.folders, before=before.astimezone(UTC), scope=scope
+            )
+            if self.details.is_deleted:
+                return
+            if (scope, raw_date) != (self.scope, self.before):
+                self.page.set_status(
+                    "Your choices changed. Select Preview folders again before deleting."
+                )
+                return
+            self.plan = plan
+            self.render_preview(plan, before)
+            self.page.set_status(f"Preview ready. Folders you can delete: {_cleanup_count(plan)}.")
+        except CleanupError, OSError:
+            self.page.set_status("Could not preview the run folders. Check Setup and try again.")
+        finally:
+            if not self.details.is_deleted:
+                self.lock(False)
+
+    def render_preview(self, plan: CleanupPlan, local_cutoff: datetime) -> None:
+        with self.details:
+            heading("Folders to delete", 4)
+            if plan.count or not plan.months:
+                ui.label(
+                    f"Run folders to delete: {plan.count}. Total size: {plan.total_bytes:,} bytes."
+                )
+            if plan.months:
+                ui.label(f"Month folders to remove if empty: {len(plan.months)}.")
+            if plan.skipped:
+                heading("Folders that will be kept", 5).classes("font-semibold")
+                text_list(
+                    [
+                        f"{item.folder.parent.name}/{item.folder.name}: {item.reason}"
+                        for item in plan.skipped
+                    ]
+                ).classes("break-words w-full")
+            if not plan.runs and not plan.months:
+                return
+            effect = (
+                "for everyone who syncs the shared output folder"
+                if plan.scope == "published"
+                else "on this computer"
+            )
+            cutoff = format_local_time(local_cutoff)
+            label = f"Delete {_cleanup_count(plan)} from before {cutoff} {effect}"
+            confirm = ui.checkbox(label)
+            delete = ui.button("Delete", on_click=lambda: self.delete(plan, confirm))
+            delete.disable()
+            confirm.on_value_change(lambda event: delete.set_enabled(event.value is True))
+
+    async def delete(self, plan: CleanupPlan, confirm: ui.checkbox) -> None:
+        if self.page.busy or self.plan is not plan or confirm.value is not True:
+            return
+        self.lock(True)
+        self.invalidate()
+        self.page.set_status("Deleting the folders shown in the preview…")
+        try:
+            runs_removed, months_absent = await run.io_bound(_apply_cleanup, plan)
+        except CleanupError, OSError:
+            outcome = (
+                "Could not finish deleting folders. Preview again to see which folders remain."
+            )
+        else:
+            outcome = "Clean up complete."
+            if plan.runs:
+                outcome += f" Deleted {_folder_count(runs_removed)}."
+                if runs_removed != plan.count:
+                    outcome += (
+                        f" {_folder_count(plan.count - runs_removed)} could no longer be deleted."
+                    )
+            if plan.months:
+                outcome += (
+                    f" Removed {months_absent} of {len(plan.months)} month folders in the preview."
+                )
+        if self.details.is_deleted:
+            return
+        self.lock(False)
+        self.page.close_cleanup()
+        await self.page.refresh(announcement=outcome)
+        focus(self.page.cleanup_button)
+
+
+def render_history_page(
+    project_root: Path, render_shell: ShellRenderer, file_opener: Callable[[Path], None]
+) -> None:
+    title = render_shell(active="history")
+    _HistoryPage(project_root, title, file_opener).build()

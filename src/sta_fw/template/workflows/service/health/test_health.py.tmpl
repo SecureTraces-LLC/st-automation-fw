@@ -1,0 +1,26 @@
+"""Read the service health endpoint."""
+
+from collections.abc import Callable
+
+import pytest
+from sta_fw import step
+
+from apps.example_api.actions import ExampleAPI
+
+pytestmark = [pytest.mark.smoke, pytest.mark.read_only]
+
+
+@pytest.mark.case_id("SVC-1")
+def test_health_endpoint_responds(example_api: ExampleAPI) -> None:
+    """The health endpoint accepts requests."""
+    with step("Check the health endpoint responds successfully"):
+        assert example_api.health_status_code() == 200
+
+
+@pytest.mark.case_id("SVC-2")
+def test_service_reports_ready(
+    example_api: ExampleAPI, data: Callable[[str], dict[str, str]]
+) -> None:
+    """The health endpoint reports that the service is ready."""
+    with step("Check the service status"):
+        assert example_api.health_status() == data("health")["status"]

@@ -1,0 +1,7 @@
+"""HTTP requests for the example service."""
+
+from httpx import Client, Response
+
+
+def read_health(client: Client) -> Response:
+    return client.get("/health.json")

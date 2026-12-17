@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Run report - {{ project }} - {{ run.run_id }}</title>
+  <style>
+    :root {
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+      --small: .875rem;
+      --body: 1rem;
+      --heading: 1.125rem;
+      --section-heading: 1.375rem;
+      --page-heading: 1.75rem;
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 24px;
+      --space-6: 32px;
+      --ink: #111827;
+      --muted: #475569;
+      --edge: #cbd5e1;
+      --paper: #ffffff;
+      --background: #f8fafc;
+      --accent: #1e40af;
+      color-scheme: light;
+      font-family: var(--sans);
+      line-height: 1.5;
+      color: var(--ink);
+      background: var(--background);
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-size: var(--body);
+      max-width: 64rem;
+      margin: auto;
+      padding: var(--space-6) var(--space-4);
+      overflow-wrap: anywhere;
+    }
+    h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 0; }
+    h1 { font-size: var(--page-heading); }
+    h2 { font-size: var(--section-heading); }
+    h3, h4, h5 { font-size: var(--heading); }
+    h6 { font-size: var(--body); }
+    p { margin: 0; }
+    header { margin-bottom: var(--space-5); }
+    header p { margin-top: var(--space-2); color: var(--muted); max-width: 68ch; }
+    a { color: var(--accent); display: inline-block; min-height: 24px; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .skip { position: absolute; inset-inline-start: -9999px; }
+    .skip:focus { position: static; }
+    .run-summary, article {
+      display: grid;
+      gap: var(--space-3);
+      padding: var(--space-4);
+      border: 1px solid var(--edge);
+      border-radius: var(--space-2);
+      background: var(--paper);
+    }
+    main > section + section { margin-top: var(--space-5); }
+    section > section, section > article { margin-top: var(--space-3); }
+    article + article { margin-top: var(--space-4); }
+    dl {
+      display: grid;
+      grid-template-columns: fit-content(40%) minmax(0, 1fr);
+      gap: var(--space-1) var(--space-4);
+      margin: 0;
+    }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+    time { font-variant-numeric: tabular-nums; }
+    .sta-mono, pre, code { font-family: var(--mono); }
+    pre {
+      margin: 0;
+      padding: var(--space-3);
+      border: 1px solid var(--edge);
+      border-radius: var(--space-1);
+      background: var(--background);
+      font-size: var(--small);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2) var(--space-5);
+      margin: 0;
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--space-1);
+      background: var(--background);
+      list-style: none;
+    }
+    ol { margin: 0; padding-left: var(--space-5); }
+    ol > li + li { margin-top: var(--space-3); }
+    .step-times {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-1) var(--space-4);
+      margin: var(--space-1) 0;
+      color: var(--muted);
+      font-size: var(--small);
+    }
+    .step-times div { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
+  </style>
+</head>
+<body>
+{% macro timestamp(value) -%}
+  {% if value -%}
+    <time datetime="{{ value }}">{{ value[:19] | replace('T', ' ') }} UTC</time>
+  {%- else -%}
+    Not recorded
+  {%- endif %}
+{%- endmacro %}
+  <a class="skip" href="#main">Skip to report</a>
+  <header>
+    <h1>{{ project }} run report</h1>
+    <p>See what ran, how each case did, and what happened at each step.</p>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="run-summary" aria-labelledby="run-summary">
+      <h2 id="run-summary">Run summary</h2>
+      <dl>
+        <dt>Result</dt><dd>{{ run.state | capitalize }}</dd>
+        <dt>Environment</dt><dd>{{ run.environment }}</dd>
+        <dt>Cases selected</dt><dd>{{ run.selection or 'Not recorded' }}</dd>
+        <dt>Computer</dt><dd>{{ run.machine }}</dd>
+        <dt>Run by</dt><dd>{{ run.user_name }}</dd>
+        <dt>Started</dt><dd>{{ timestamp(run.started_at) }}</dd>
+        <dt>Finished</dt><dd>{{ timestamp(run.finished_at) }}</dd>
+        <dt>Run ID</dt><dd class="sta-mono">{{ run.run_id }}</dd>
+      </dl>
+      {% if run.reason %}<p>Run details</p><pre>{{ run.reason }}</pre>{% endif %}
+      <p>{{ run.total_count }} {{ 'case' if run.total_count == 1 else 'cases' }} in this run</p>
+      <ul class="summary" role="list" aria-label="Case results">
+        <li>{{ run.passed_count }} passed</li>
+        <li>{{ run.failed_count }} failed</li>
+        <li>{{ run.error_count }} {{ 'error' if run.error_count == 1 else 'errors' }}</li>
+        <li>{{ run.skipped_count }} skipped</li>
+        <li>{{ run.stopped_count }} stopped</li>
+        <li>{{ run.not_run_count }} not run</li>
+      </ul>
+      {% if not results %}<p>No case results were recorded.</p>{% endif %}
+    </section>
+    {% for area in results | groupby('area', case_sensitive=true) %}
+    <section>
+      <h2>{{ area.list[0].area_title or area.grouper or 'Area not recorded' }}</h2>
+      {% for workflow in area.list | groupby('workflow', case_sensitive=true) %}
+      <section>
+        <h3>{{ workflow.list[0].workflow_title or workflow.grouper or 'Workflow not recorded' }}</h3>
+        {% for scenario in workflow.list | groupby('scenario', case_sensitive=true) %}
+        <section>
+          <h4>{{ scenario.list[0].scenario_title or scenario.grouper or 'Scenario not recorded' }}</h4>
+          {% for case in scenario.list %}
+          <article>
+            <h5>{{ case.case_title or case.case_id }}</h5>
+            <dl>
+              <dt>Case ID</dt><dd>{{ case.case_id }}</dd>
+              {% if case.variant_id %}<dt>Variant</dt><dd>{{ case.variant_id }}</dd>{% endif %}
+              <dt>Result</dt><dd>{{ case.status | capitalize }}</dd>
+              <dt>Started</dt><dd>{{ timestamp(case.started_at) }}</dd>
+              <dt>Finished</dt><dd>{{ timestamp(case.finished_at) }}</dd>
+              {% if case.tags %}<dt>Tags</dt><dd>{{ case.tags | join(', ') }}</dd>{% endif %}
+              {% if case.refs %}
+              <dt>References</dt><dd>{% for key, value in case.refs %}{{ key }}: {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+              {% endif %}
+              {% if case.apps %}<dt>Apps</dt><dd>{{ case.apps | join(', ') }}</dd>{% endif %}
+              {% if case.failure_phase %}
+              <dt>When it failed</dt>
+              <dd>{{ {'setup': 'While setting up', 'case': 'While running the case', 'teardown': 'While cleaning up'}[case.failure_phase] }}</dd>
+              {% endif %}
+            </dl>
+            {% if case.failure_message %}<p>Failure details</p><pre>{{ case.failure_message }}</pre>{% endif %}
+            {% if case.steps %}
+            <h6>Case steps</h6>
+            <ol>
+              {% for step in case.steps %}
+              <li>
+                <strong>{{ step.title }}</strong> ({{ step.status | capitalize }})
+                <dl class="step-times">
+                  <div><dt>Started</dt><dd>{{ timestamp(step.started_at) }}</dd></div>
+                  <div><dt>Finished</dt><dd>{{ timestamp(step.finished_at) }}</dd></div>
+                  {% if step.eventually_attempts is not none %}<div><dt>Attempts</dt><dd>{{ step.eventually_attempts }}</dd></div>{% endif %}
+                </dl>
+                {% if step.error_message %}<p>Step details</p><pre>{{ step.error_message }}</pre>{% endif %}
+                {% if step.screenshots %}
+                <ul>
+                  {% for screenshot in step.screenshots %}
+                  <li><a href="{{ screenshot }}">Screenshot {{ loop.index }}</a></li>
+                  {% endfor %}
+                </ul>
+                {% endif %}
+              </li>
+              {% endfor %}
+            </ol>
+            {% endif %}
+          </article>
+          {% endfor %}
+        </section>
+        {% endfor %}
+      </section>
+      {% endfor %}
+    </section>
+    {% endfor %}
+  </main>
+</body>
+</html>

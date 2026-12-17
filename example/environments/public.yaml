@@ -1,0 +1,8 @@
+production: false
+apps:
+  the_internet:
+    ui_url: https://the-internet.herokuapp.com
+    secrets: [THE_INTERNET_USERNAME, THE_INTERNET_PASSWORD]
+  jsonplaceholder:
+    api_url: https://jsonplaceholder.typicode.com
+    secrets: []

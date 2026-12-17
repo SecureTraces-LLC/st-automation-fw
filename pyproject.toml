@@ -1,0 +1,77 @@
+[build-system]
+requires = ["uv_build==0.13.16"]
+build-backend = "uv_build"
+
+[project]
+name = "st-automation-fw"
+version = "0.1.0"
+description = "Workflow-based UI and API test automation framework."
+readme = "README.md"
+requires-python = ">=3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "allure-python-commons==2.16.2",
+    "axe-playwright-python==0.1.10",
+    "faker==40.69.0",
+    "httpx==0.29.0",
+    "jinja2==3.1.6",
+    "nicegui==4.2.0",
+    "playwright==1.66.0",
+    "pydantic==2.14.4",
+    "pytest==9.2.0",
+    "pytest-xdist==3.9.0",
+    "python-dotenv==1.2.4",
+    "pyyaml==6.0.5",
+    "tenacity==9.2.1",
+]
+
+[project.urls]
+Repository = "https://github.com/SecureTraces-LLC/st-automation-fw"
+Issues = "https://github.com/SecureTraces-LLC/st-automation-fw/issues"
+
+[project.scripts]
+sta-fw = "sta_fw.cli:main"
+
+[project.entry-points.pytest11]
+sta_fw = "sta_fw.plugin"
+
+[dependency-groups]
+dev = [
+    "mypy==2.4.1",
+    "pre-commit==4.7.0",
+    "ruff==0.17.7",
+    "types-pyyaml==6.0.12.20261215",
+]
+
+[tool.uv.build-backend]
+module-name = "sta_fw"
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config --ignore=example"
+testpaths = ["tests"]
+markers = [
+    "browser: launches a real browser through Playwright",
+    "integration: builds the package or runs a real pytest session in a subprocess",
+    "network: runs against public practice sites when STA_FW_NETWORK_TESTS=1",
+    "windows: calls a Windows-only API; skipped on other systems",
+]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "N", "SIM", "PT", "RUF"]
+ignore = ["N815"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106"]
+"example/workflows/**/test_*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
+ignore_missing_imports = true
+mypy_path = ["src", "example"]

@@ -1,0 +1,78 @@
+# Accessibility
+
+## Test requirements
+
+- The standard is WCAG 2.2 level AA.
+- `sta_fw.a11y.assert_accessible(page)` runs the axe-core script bundled with `axe-playwright-python`.
+  It checks the tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`. A failure lists each rule,
+  its impact and the number of affected elements.
+- Test each page object for sites we own. Run axe on every state of each dashboard page.
+- For other sites, `known=` may list a failing rule ID. Explain each exception in a comment and report it to the
+  site's owner.
+
+  ```python
+  # Example: the external site's search field has no label.
+  assert_accessible(page, known=["label"])
+  ```
+
+- Framework tests cover a page with violations and a page that passes.
+- Check keyboard paths, focus order and screen-reader wording by hand for each flow you add.
+
+## Dashboard design rules
+
+- The dashboard and HTML run report use `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+  sans-serif` for text. Use `ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace` for run IDs,
+  paths and command or diagnostic text. Use installed system fonts and inline icons. Opening a screen or the
+  report must make no font file requests. The Allure report uses its own styles.
+- Set typography in the dashboard's shared stylesheet and the HTML report's stylesheet. Use 16 px for body
+  text, at least 14 px for all text, a 28/22/18 px heading scale, and about 1.5 line height for body text.
+- Use the 4/8/12/16/24/32 px spacing scale for section gaps, labels and controls, buttons, and table cells.
+  Group related controls and let groups wrap on narrow screens. Give each dashboard area one filled primary
+  button where it has a primary action. Use outline buttons for secondary actions.
+- Use `#1e40af` as the theme colour. Quasar's focus overlay lightens a focused button. With a lighter blue such
+  as `#1d4ed8`, white text on that button reaches only 4.23:1 contrast.
+- Hide Quasar's loading bar because it has no accessible name. Use the polite status line for progress feedback.
+- Use `header`, `nav` and a single `main` landmark. Put the skip link first in the tab order. Give each page
+  one title with `role="heading"` and `aria-level="1"`. Keep headings in order.
+- Make every action work by keyboard. Make all information available without hovering. When an action uses
+  dragging, offer another way to do it (2.5.7).
+- Keep targets at least 24 by 24 CSS pixels (2.5.8). Give each focusable element a visible 3 px outline when it
+  has keyboard focus (`:focus-visible`). Keep sticky UI from covering it.
+- Check library default colours. Text needs a contrast ratio of at least 4.5:1. Large text and UI parts need
+  at least 3:1. Check the focused state of every control too.
+- Show status in text. Announce refreshed data in a polite `role="status"` region on each page. Keep focus on
+  the current control while it remains available.
+- Respect `prefers-reduced-motion` and set the page's `lang` attribute.
+- Use native tables with captions and `th` headers with `scope`. Let tables scroll sideways without clipping.
+  At a viewport width of 320 px, the table can scroll while the rest of the page fits. Label each independently
+  scrolling region and make it focusable to avoid the axe `scrollable-region-focusable` violation.
+- Show the time zone in the text for a date or time. Use a `<time datetime>` element with a UTC instant in
+  `datetime`.
+
+| Page | Requirements |
+|---|---|
+| Setup | Shows `OK`, `Warning` and `Failed` as text in a native results table. Passes axe at 320 px. |
+| Cases | Reference key, reference value, app and last result use native selects. Tags use a checkbox fieldset. |
+| Run | If the focused Stop button disappears when a run ends, focus moves to the Run heading. |
+| Insights | When paging is needed (over 50 rows), a polite status line between Previous and Next announces the row range. |
+| History | The status line announces run ranges. The pager appears when there are more than 20 runs. |
+
+- **Cases.** Use expansion buttons with `aria-expanded` and separate selection checkboxes. NiceGUI's tickable
+  tree lacks checkbox roles and only its first node is reachable with Tab. Each native `<select>` uses a
+  `<label for>`. Each checkbox names its level or case. A variant's checkbox names its case. A partly selected
+  level has `aria-checked="mixed"`.
+- **Review run.** Cases and History use this panel. Focus moves to its heading when it opens. Environment
+  uses a native `<select>` and Cases at once uses a number input, each with a `<label for>`. A keyboard user
+  can start a run in the summary and stop it on Run.
+- **Insights.** A keyboard user can open the cases behind a number in the table.
+- **History.** The pager shows `Page X of Y` between Previous page and Next page.
+  A keyboard user can open, confirm and close the Clean up and re-run panels.
+
+## Why it is this way
+
+- NiceGUI supports the local dashboard's keyboard and axe requirements. If it cannot meet them, use Jinja2
+  and htmx.
+- axe-core is a widely used open-source rule engine with a policy against false positives. It runs in the same
+  Playwright page as the functional tests.
+- The axe-core maintainers estimate that automated checks find about half of WCAG issues. Automation can miss
+  keyboard and screen-reader issues.

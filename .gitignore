@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+dist/
+
+# Secrets: real values live in the environment or a vault, never in git
+.env
+.env.*
+!.env.example
+
+# Run output (may hold screenshots or traces of signed-in pages)
+reports/
+!/src/sta_fw/reports/
+/src/sta_fw/reports/*
+!/src/sta_fw/reports/report.html.j2
+test-results/
+playwright-report/
+*.trace.zip
+
+# Local scratch files
+temp/
+
+# Editors
+.idea/
+.vscode/

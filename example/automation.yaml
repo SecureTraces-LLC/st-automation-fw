@@ -1,0 +1,11 @@
+name: Public practice sites
+default_environment: public
+parallel_limit: 2
+case_timeout: 90s
+tags:
+  smoke: Exercises a core public workflow.
+  ui: Uses The Internet in a browser.
+  api: Uses the JSONPlaceholder REST API.
+  read_only: Reads public data without changing app state.
+references:
+  site: Practice site page or REST endpoint for the workflow.

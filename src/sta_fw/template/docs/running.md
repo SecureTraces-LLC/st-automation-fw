@@ -63,7 +63,7 @@ up, the case waits for you:
 
 1. A notification appears on your desktop, and every dashboard page shows **Waiting for you** with a picture of
    the page. The dashboard's tab title starts with "Waiting for you". The browser window may stay behind other
-   windows: switch to it from the taskbar.
+   windows; on Windows its taskbar button flashes until you switch to it.
 2. Finish the step in that browser window, for example type the code from your email. Never type the code into
    the dashboard.
 3. The case goes on by itself. If it does not, choose **Continue**. To give up on the case, choose

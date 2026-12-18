@@ -277,6 +277,7 @@ class ProjectSettings(BaseModel):
     allure_report: StrictBool = True
     traces: Literal["failed", "all"] = "failed"
     show_browser: StrictBool = True
+    flash_browser_window: StrictBool = True
     browser_mode: BrowserMode = "clean"
     session_folder: SessionFolder = "work"
     my_browser: MyBrowserChannel = "msedge"

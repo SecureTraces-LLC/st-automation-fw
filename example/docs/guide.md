@@ -83,6 +83,7 @@ The starter's `automation.yaml` sets `name` and `default_environment: qa`. These
 | `traces` | `failed` (default) or `all` |
 | `allure_report` | Try to generate Allure, default `true` |
 | `show_browser` | Show the browser windows during runs, default `true`. See [Sign-ins that need a person](#sign-ins-that-need-a-person) |
+| `flash_browser_window` | On Windows, flash the browser's taskbar button when a case waits for you, default `true` |
 | `browser_mode` | `clean` (default), `sign_in_profile` or `my_browser`. See [Browser modes](#browser-modes) |
 | `session_folder` | Where sign-in sessions live: `work` (default) or `project`. See [Browser modes](#browser-modes) |
 | `my_browser`, `my_browser_profile` | The browser and profile that My browser uses, default `msedge` and `Default` |
@@ -281,7 +282,7 @@ sign-in does not finish in time.
 
 | Run | What happens when a person is needed |
 |---|---|
-| Browser shown (the default) | A desktop notification appears and every dashboard page shows **Waiting for you**. The browser selects the app's tab but may stay behind other windows. The person finishes the step in the browser; the case goes on by itself. **Continue** goes on without waiting; **Fail this case** fails it. The case time limit stands still meanwhile, up to 30 minutes. |
+| Browser shown (the default) | A desktop notification appears and every dashboard page shows **Waiting for you**. The browser selects the app's tab but may stay behind other windows; on Windows its taskbar button flashes. The person finishes the step in the browser; the case goes on by itself. **Continue** goes on without waiting; **Fail this case** fails it. The case time limit stands still meanwhile, up to 30 minutes. |
 | Browser hidden | The case fails at once with `Needs a person: <what blocked it>`. |
 
 Choose per run with **Show the browser while cases run** in **Review run**, or `--show-browser` and

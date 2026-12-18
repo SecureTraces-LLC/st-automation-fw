@@ -765,6 +765,7 @@ def _make_app_fixture(
     app_env: AppEnvironment,
     trace_mode: Literal["failed", "all"],
     project_name: str,
+    flash_window: bool,
 ) -> object:
     def _app_fixture(
         self: object,
@@ -781,6 +782,7 @@ def _make_app_fixture(
                 item=node,
                 person_present=_sta_fw_browser_provider.visible,
                 project_name=project_name,
+                flash_window=flash_window,
             )
             # Saved sign-ins belong to the Clean browser; the other modes hold their own sessions.
             if _sta_fw_browser_provider.mode == "clean":
@@ -886,6 +888,7 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
             env_config.apps[app_name],
             project.settings.traces,
             project.settings.name,
+            project.settings.flash_browser_window,
         )
         for app_name, app_cls in app_classes.items()
     }

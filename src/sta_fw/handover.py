@@ -24,7 +24,7 @@ from playwright.sync_api import Error as PlaywrightError
 
 from sta_fw.case_timeout import case_time_paused, format_duration
 from sta_fw.database import connect_readonly, database_path
-from sta_fw.desktop import notify
+from sta_fw.desktop import flash_browser_window, notify
 from sta_fw.files import (
     FileReadError,
     read_bytes_bounded,
@@ -39,6 +39,7 @@ from sta_fw.steps import item_case_and_variant
 
 type Answer = Literal["continue", "fail"]
 type Notifier = Callable[[str, str], object]
+type WindowFlasher = Callable[["HandOverPage"], object]
 
 WAITING_DIRNAME = "waiting"
 # How long a case waits for a person before it fails, so a run nobody watches still ends.
@@ -252,6 +253,8 @@ class HandOverPage(Protocol):
 
     def bring_to_front(self) -> None: ...
 
+    def evaluate(self, expression: str, arg: object = None) -> object: ...
+
     def screenshot(self) -> bytes: ...
 
     def wait_for_timeout(self, timeout: float) -> None: ...
@@ -264,6 +267,7 @@ class CaseLink:
     item: pytest.Item | None = None
     person_present: bool = False
     project_name: str = ""
+    flash_window: bool = False
 
     @property
     def files_dir(self) -> Path | None:
@@ -329,6 +333,7 @@ def wait_for_person(
     link: CaseLink,
     done: Callable[[], bool] | None = None,
     notifier: Notifier = notify,
+    flasher: WindowFlasher = flash_browser_window,
     limit: timedelta = PERSON_WAIT_LIMIT,
     clock: Callable[[], float] = time.monotonic,
 ) -> bool:
@@ -348,6 +353,8 @@ def wait_for_person(
         )
         with contextlib.suppress(PlaywrightError):
             page.bring_to_front()
+        if link.flash_window:
+            flasher(page)
         ends = clock() + limit.total_seconds()
         while True:
             if done is not None and done():

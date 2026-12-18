@@ -305,6 +305,9 @@ class _Page:
     def bring_to_front(self) -> None:
         self.brought_to_front += 1
 
+    def evaluate(self, expression: str, arg: object = None) -> object:
+        raise AssertionError(f"not expected here: {expression} {arg}")
+
     def screenshot(self) -> bytes:
         self.screenshots += 1
         return b"png-bytes"
@@ -575,3 +578,54 @@ def test_the_wait_leaves_the_case_time_limit_stopped_meanwhile(tmp_path: Path) -
 
     assert armed == [60.0, 60.0]
     assert disarmed == [1]
+
+
+def test_the_browser_window_flashes_after_it_is_brought_to_front_when_the_project_wants_it(
+    tmp_path: Path,
+) -> None:
+    page = _Page()
+    item, _ = _link(tmp_path)
+    link = CaseLink(
+        item=item.as_item(), person_present=True, project_name="Demo", flash_window=True
+    )
+    flashed: list[int] = []
+
+    wait_for_person(
+        page,
+        _BLOCKER,
+        app="shop",
+        link=link,
+        done=lambda: True,
+        notifier=_Notifier(),
+        flasher=lambda _page: flashed.append(page.brought_to_front),
+    )
+
+    assert flashed == [1]
+
+
+def test_the_browser_window_does_not_flash_when_the_project_turned_it_off(tmp_path: Path) -> None:
+    _, link = _link(tmp_path)
+
+    def flasher(_page: object) -> None:
+        raise AssertionError("must not flash")
+
+    assert wait_for_person(
+        _Page(),
+        _BLOCKER,
+        app="shop",
+        link=link,
+        done=lambda: True,
+        notifier=_Notifier(),
+        flasher=flasher,
+    )
+
+
+def test_the_browser_window_does_not_flash_without_a_person(tmp_path: Path) -> None:
+    item, _ = _link(tmp_path)
+    unseen = CaseLink(item=item.as_item(), person_present=False, flash_window=True)
+
+    def flasher(_page: object) -> None:
+        raise AssertionError("must not flash")
+
+    with pytest.raises(pytest.fail.Exception):
+        wait_for_person(_Page(), _BLOCKER, app="shop", link=unseen, flasher=flasher)

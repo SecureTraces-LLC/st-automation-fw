@@ -63,7 +63,14 @@
   level has `aria-checked="mixed"`.
 - **Review run.** Cases and History use this panel. Focus moves to its heading when it opens. Environment
   uses a native `<select>` and Cases at once uses a number input, each with a `<label for>`. A keyboard user
-  can start a run in the summary and stop it on Run.
+  can start a run in the summary and stop it on Run. "Show the browser while cases run" is a checkbox named by its
+  own label, and the line under it says in text what the choice means for a sign-in that needs a person.
+- **Waiting for you.** Every page shows this notice while a case waits for a person. It is a `section` named by its
+  "Waiting for you" heading (level 2, before the page's own heading), with a level 3 heading per case. A
+  `role="alert"` line announces it when it appears. The blocker and what to do are text, not colour alone; the
+  amber border is only emphasis. The screenshot has alt text. Continue (filled) and Fail this case (outline) are
+  buttons, each followed by a polite status line for its result. The browser tab title starts with
+  "Waiting for you - " so the waiting state also shows on the taskbar.
 - **Insights.** A keyboard user can open the cases behind a number in the table.
 - **History.** The pager shows `Page X of Y` between Previous page and Next page.
   A keyboard user can open, confirm and close the Clean up and re-run panels.

@@ -449,6 +449,35 @@ def test_a_changed_selection_closes_the_summary_so_only_what_it_shows_starts(
     assert _results(dashboard.work, run_id) == ("passed", {("INV-2", ""): "passed"})
 
 
+def test_review_run_shows_the_browser_by_default_and_a_run_can_hide_it(
+    page: Page, dashboard: _Dashboard
+) -> None:
+    _open_cases(page, dashboard)
+    page.get_by_role("checkbox", name="Send invoice (INV-2)").click()
+    page.get_by_role("button", name="Run selected").click()
+    show = page.get_by_role("checkbox", name="Show the browser while cases run")
+    expect(show).to_be_checked()
+    expect(page.get_by_text("The browser shows while cases run.", exact=False)).to_be_visible()
+    assert_accessible(page)
+
+    show.click()
+
+    expect(show).not_to_be_checked()
+    expect(
+        page.get_by_text("The browser stays hidden. A sign-in that needs a person fails at once.")
+    ).to_be_visible()
+    assert_accessible(page)
+    page.get_by_role("button", name="Start run").click()
+    expect(page).to_have_url(re.compile(r"/run/[^/]+$"), timeout=_LOAD_TIMEOUT_MS)
+    run_id = _run_id_from_url(page)
+    expect(page.get_by_role("status")).to_contain_text("The run passed.", timeout=_RUN_TIMEOUT_MS)
+    with contextlib.closing(connect_readonly(database_path(dashboard.work))) as conn:
+        row = conn.execute(
+            "SELECT browser_visible FROM runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+    assert row["browser_visible"] == 0
+
+
 def test_select_all_shown_replaces_the_selection_with_the_shown_cases(
     page: Page, dashboard: _Dashboard
 ) -> None:

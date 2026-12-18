@@ -36,10 +36,28 @@ fails for another reason, its "What to do" column says how to fix it; choose **C
 2. To run a named group, find it under **Suites**, such as Smoke, and choose **Run suite**. To run particular
    cases, tick them in the list, or choose **Select all shown** after filtering, then choose **Run selected**.
 3. In **Review run**, choose the **Environment**, such as `qa`. **Cases at once** sets how many cases run in
-   parallel; the default is fine.
+   parallel; the default is fine. Leave **Show the browser while cases run** ticked when you are at the computer,
+   so you can finish a sign-in step if one needs you.
 4. Fix anything listed under "Problems to fix before starting", then choose **Start run**.
 
 The **Run** page shows each case as it runs and the step it is on. Choose **Stop** to end a run early.
+
+### When a case waits for you
+
+Some sites ask for more than a password: a code sent by email or text message, a code from an authenticator app,
+a passkey or security key, or a "prove you are human" check. The tests never do these themselves. When one shows
+up, the case waits for you:
+
+1. A notification appears on your desktop, the browser window comes to the front, and every dashboard page shows
+   **Waiting for you** with a picture of the page. The browser tab's title starts with "Waiting for you".
+2. Finish the step in that browser window, for example type the code from your email. Never type the code into
+   the dashboard.
+3. The case goes on by itself. If it does not, choose **Continue**. To give up on the case, choose
+   **Fail this case**.
+
+The case's time limit stands still while it waits; other cases keep running. After 30 minutes without an answer
+the case fails. If the browser is hidden, such a case fails at once with "Needs a person". The next cases and
+runs reuse the finished sign-in until the site signs it out.
 
 ## Read the results
 

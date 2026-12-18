@@ -26,12 +26,18 @@ from sta_fw.dashboard.widgets import (
     status_line,
     text_list,
 )
+from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.runner import RunRequest, RunStartError, parallel_limit_bounds, start_run
 from sta_fw.runs import is_run_id
 
 _LOG = logging.getLogger(__name__)
 _TRACES_NOTE = "Browser recordings (traces) stay on this computer."
 _SCREENSHOTS_NOTE = "Screenshots of failures are shared in the output folder."
+_SHOWN_NOTE = (
+    "The browser shows while cases run. When a sign-in needs a person (a code, a passkey or a "
+    "captcha), the case waits for you and the dashboard tells you."
+)
+_HIDDEN_NOTE = "The browser stays hidden. A sign-in that needs a person fails at once."
 
 
 async def _release_finished_run(run_id: str) -> None:
@@ -71,6 +77,7 @@ class RunSummaryPanel:
         )
         self.missing = missing
         self.limit_text = str(project.settings.parallel_limit)
+        self.show_browser = project.settings.show_browser
         self.starting = False
         self.check_revision = 0
         self.checked_summary: PreRunSummary | None = None
@@ -113,6 +120,11 @@ class RunSummaryPanel:
                 high=high,
                 on_change=self.set_limit,
             )
+        self.show_browser_box = ui.checkbox(
+            "Show the browser while cases run",
+            value=self.show_browser,
+            on_change=lambda event: self.set_show_browser(bool(event.value)),
+        )
         self.details = ui.column().classes("gap-2 sta-run-notes")
         self.status = status_line("").classes("break-words")
         self.error_box = ui.element("div").classes("sta-empty-group")
@@ -157,6 +169,10 @@ class RunSummaryPanel:
             if summary.serial_keys:
                 keys = ", ".join(summary.serial_keys)
                 ui.label(f"These groups run one case at a time: {keys}")
+            if self.show_browser and not can_show_browser():
+                ui.label(f"{NO_DISPLAY_NOTE}.")
+            else:
+                ui.label(_SHOWN_NOTE if self.show_browser else _HIDDEN_NOTE)
             ui.label(_TRACES_NOTE)
             if summary.screenshots_published:
                 ui.label(_SCREENSHOTS_NOTE)
@@ -174,6 +190,13 @@ class RunSummaryPanel:
             return
         self.environment = value
         self.check_inputs()
+
+    def set_show_browser(self, value: bool) -> None:
+        if self.starting or self.start_button.is_deleted:
+            return
+        self.show_browser = value
+        if self.checked_summary is not None:
+            self.render_details(self.checked_summary)
 
     def set_limit(self, value: str) -> None:
         if self.starting or self.start_button.is_deleted:
@@ -198,6 +221,7 @@ class RunSummaryPanel:
             selection=tuple(case.pair for case in self.cases),
             label=self.label,
             parallel_limit=summary.parallel_limit,
+            show_browser=self.show_browser,
         )
         try:
             started = await run.io_bound(RUNS.start, start_run, request)
@@ -238,3 +262,4 @@ class RunSummaryPanel:
         self.cancel_button.set_enabled(enabled)
         for native in (self.environment_select, self.limit_input):
             native.props.set_bool("disabled", not enabled)
+        self.show_browser_box.set_enabled(enabled)

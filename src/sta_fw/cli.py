@@ -17,6 +17,7 @@ from types import FrameType
 from sta_fw.catalogue import CatalogueError, collect_actions
 from sta_fw.config import CONFIG_READ_ERROR, ConfigError, Project, load_project
 from sta_fw.folders import Folders, resolve_folders
+from sta_fw.handover import read_waiting
 from sta_fw.masking import Masker, project_masker
 from sta_fw.project_template import TemplateError, create_project
 from sta_fw.run_progress import UNFINISHED, EndNotes, RunSnapshot, end_notes
@@ -55,6 +56,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     selection.add_argument("--selection", type=Path, help="Selection JSON file")
     run.add_argument("--env", required=True, help="Environment name")
     run.add_argument("--parallel", type=_parse_parallel, help="Number of workers for this run")
+    shown = run.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--show-browser",
+        action="store_const",
+        const=True,
+        dest="show_browser",
+        help="Show the browser windows; a sign-in that needs a person waits for you",
+    )
+    shown.add_argument(
+        "--hide-browser",
+        action="store_const",
+        const=False,
+        dest="show_browser",
+        help="Hide the browser windows; a sign-in that needs a person fails",
+    )
     commands.add_parser("catalogue", parents=[common], help="List the apps and their actions")
     check = commands.add_parser("check", parents=[common], help="Run the Setup checks")
     check.add_argument("--fix", action="store_true", help="Offer to install missing Setup tools")
@@ -132,7 +148,13 @@ def _start_and_follow(root: Path, args: argparse.Namespace) -> int:
             label = suite.name
         run = start_run(
             RunRequest(
-                root, args.env, tuple(selection), label, parallel_limit=args.parallel, suite=suite
+                root,
+                args.env,
+                tuple(selection),
+                label,
+                parallel_limit=args.parallel,
+                suite=suite,
+                show_browser=args.show_browser,
             )
         )
     except RunStartError as exc:
@@ -205,11 +227,15 @@ def _say(text: str) -> None:
 
 def _follow(run: RunningRun, masker: Masker) -> int:
     seen: set[tuple[str, str, str]] = set()
+    waiting: set[str] = set()
     interrupted = False
     try:
         _say(f"Run {run.run_id} started")
+        if run.start_note:
+            _say(masker.mask_whole(run.start_note))
         while run.poll():
             _print_progress(_read_progress(run), seen, masker)
+            _print_waiting(run, waiting, masker)
             try:
                 run.wait(timeout=_PROGRESS_INTERVAL)
             except TimeoutError:
@@ -239,6 +265,22 @@ def _follow(run: RunningRun, masker: Masker) -> int:
         if not interrupted:
             raise
     return exit_code
+
+
+def _print_waiting(run: RunningRun, shown: set[str], masker: Masker) -> None:
+    now = read_waiting(run.files_dir, run.run_id)
+    for case in now:
+        if case.key in shown:
+            continue
+        case_id = f"{case.case_id}[{case.variant_id}]" if case.variant_id else case.case_id
+        _say(
+            masker.mask_whole(
+                f"{case_id} waits for you: {case.blocker}. Finish it in the browser window, "
+                "or answer it on the dashboard"
+            )
+        )
+    shown.clear()
+    shown.update(case.key for case in now)
 
 
 def _read_progress(run: RunningRun) -> RunSnapshot | None:

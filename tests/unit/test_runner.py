@@ -6,6 +6,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import IO, cast
 
@@ -19,6 +20,7 @@ from sta_fw.config import EnvironmentConfig, Project, ProjectSettings
 from sta_fw.dashboard import app as dashboard_app
 from sta_fw.dashboard.app import _recover_abandoned_runs_on_start
 from sta_fw.database import connect_database, database_path, ensure_database
+from sta_fw.desktop import NO_DISPLAY_NOTE
 from sta_fw.folders import Folders
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import Masker
@@ -34,6 +36,7 @@ from sta_fw.runner import (
     child_run_environment,
     match_selection,
     pytest_command,
+    shown_browser,
     start_run,
 )
 from sta_fw.runs import run_files_dir
@@ -285,6 +288,102 @@ def test_pytest_command_with_xdist_loadgroup_for_limit_four(tmp_path: Path) -> N
     assert cmd[-8:-4] == list(_BOUNDARY)
     # The project's own addopts apply to a run; only the collector clears them.
     assert "addopts=" not in cmd
+
+
+@pytest.mark.parametrize(
+    ("show_browser", "headed"),
+    [(True, True), (False, False)],
+    ids=["shown", "hidden"],
+)
+def test_pytest_command_adds_headed_only_for_a_shown_browser(
+    tmp_path: Path, show_browser: bool, headed: bool
+) -> None:
+    cmd = pytest_command(
+        "/venv/bin/python",
+        environment="qa",
+        run_id=_HELD_RUN_ID,
+        selection_file=tmp_path / "selection.json",
+        browser="chromium",
+        parallel_limit=2,
+        boundary=_BOUNDARY,
+        show_browser=show_browser,
+    )
+
+    assert ("--headed" in cmd) is headed
+    if headed:
+        assert cmd.index("--headed") > cmd.index("--browser")
+
+
+def test_pytest_command_hides_the_browser_unless_asked(tmp_path: Path) -> None:
+    cmd = pytest_command(
+        "/venv/bin/python",
+        environment="qa",
+        run_id=_HELD_RUN_ID,
+        selection_file=tmp_path / "selection.json",
+        browser="chromium",
+        parallel_limit=2,
+        boundary=_BOUNDARY,
+    )
+
+    assert "--headed" not in cmd
+
+
+def _project_showing(root: Path, show_browser: bool) -> Project:
+    return replace(_project(root), settings=ProjectSettings(name="Demo", show_browser=show_browser))
+
+
+@pytest.mark.parametrize("project_setting", [True, False])
+def test_the_browser_follows_the_project_setting_without_a_request_choice(
+    tmp_path: Path, project_setting: bool
+) -> None:
+    project = _project_showing(tmp_path, project_setting)
+    request = RunRequest(tmp_path, "qa", (), "label")
+
+    shown = shown_browser(request, project, {}, platform="win32")
+
+    assert shown == (project_setting, None)
+
+
+@pytest.mark.parametrize("requested", [True, False])
+def test_the_request_choice_beats_the_project_setting(tmp_path: Path, requested: bool) -> None:
+    project = _project_showing(tmp_path, not requested)
+    request = RunRequest(tmp_path, "qa", (), "label", show_browser=requested)
+
+    assert shown_browser(request, project, {}, platform="darwin") == (requested, None)
+
+
+def test_a_shown_browser_on_linux_without_a_display_is_hidden_with_a_note(
+    tmp_path: Path,
+) -> None:
+    project = _project_showing(tmp_path, True)
+
+    for request in (
+        RunRequest(tmp_path, "qa", (), "label"),
+        RunRequest(tmp_path, "qa", (), "label", show_browser=True),
+    ):
+        assert shown_browser(request, project, {}, platform="linux") == (False, NO_DISPLAY_NOTE)
+
+
+def test_a_hidden_browser_on_linux_without_a_display_needs_no_note(tmp_path: Path) -> None:
+    request = RunRequest(tmp_path, "qa", (), "label", show_browser=False)
+
+    assert shown_browser(request, _project_showing(tmp_path, True), {}, platform="linux") == (
+        False,
+        None,
+    )
+
+
+def test_a_shown_browser_on_linux_with_a_display_stays_shown(tmp_path: Path) -> None:
+    request = RunRequest(tmp_path, "qa", (), "label")
+
+    shown = shown_browser(
+        request,
+        _project_showing(tmp_path, True),
+        {"WAYLAND_DISPLAY": "wayland-0"},
+        platform="linux",
+    )
+
+    assert shown == (True, None)
 
 
 def test_match_selection_returns_the_selected_entries_in_catalogue_order() -> None:

@@ -51,6 +51,7 @@ Import `App`, `AppConfigError`, `Secret`, `MissingSecretError`, `secret`, `step`
 | `traces` | `failed`. Also accepts `all`. See [Traces and screenshots](security.md#traces-and-screenshots) |
 | `case_timeout` | `15m`. See [Case time limit](#case-time-limit) |
 | `allure_report` | `true`. See [Allure report](#allure-report) |
+| `show_browser` | `true`. Runs show the browser windows. See [Visible browser](#visible-browser) |
 
 Tag names and reference keys each have a one-line meaning of 1 to 200 characters. An explicit tag list still
 includes the reserved tags. See [Markers and the catalogue](#markers-and-the-catalogue) for reserved marker
@@ -227,6 +228,8 @@ reordering.
 
 - Setup and the case body share one deadline. Teardown always runs and gets the full limit, even if the case passes
   close to its deadline. A timeout during disarming leaves the phase's outcome intact.
+- The clock stands still while the case [waits for a person](#sign-ins-that-need-a-person). Waiting
+  shifts the shared deadline by the time waited; other xdist workers keep running.
 - A timeout gives `Case timed out after <limit>`. It is an error in setup and a failure in the case body.
   If the limit cannot start, the phase fails with `The case time limit could not be started (<ExceptionType>)`.
 - The framework raises pytest's fail outcome (`BaseException`) in the case's thread. It uses a signal on a
@@ -259,10 +262,13 @@ the app's name. For example, a case that takes `shop` gets a fresh `Shop` for th
 | `api` | Opens an `httpx.Client` on `api_url` on first use |
 | `expect` | Playwright's `expect` with the app's `timeout_ms` |
 | `secret(name)` | Reads only names in the app's `secrets:` list |
+| `use_saved_sign_in(signed_in, url="/")` | Loads the app's [saved sign-in](#saved-sign-ins), opens `url` and returns `True` once `signed_in` shows |
+| `wait_until_signed_in(signed_in, within=20s)` | Waits for `signed_in`, [hands the browser to a person](#sign-ins-that-need-a-person) when blocked, then saves the sign-in |
 
 - Each run uses one browser engine and records it in history. Choose it in pytest with
   `--browser chromium|firefox|webkit` or through `RunRequest.browser`. Chromium is the default and is the engine
-  used by the dashboard and `sta-fw run`. Pytest's `--headed` opens a visible browser.
+  used by the dashboard and `sta-fw run`. Pytest's `--headed` opens a visible browser; see
+  [Visible browser](#visible-browser).
 - Each worker starts its browser on first page use and closes it at session end. API-only cases need no browser.
   Separate app contexts keep cookies and sign-ins apart. Missing `ui_url` or `api_url` fails on access and names
   the app and environment. The framework closes contexts and clients after each case, including failures.
@@ -272,6 +278,106 @@ the app's name. For example, a case that takes `shop` gets a fresh `Shop` for th
 - The project root goes first on `sys.path`. The plugin rejects an `actions.py` that resolves to another file, such
   as when another `apps` package shadows the project's. An import error is a usage error that names the file and
   exception type and omits the exception message.
+
+## Visible browser
+
+Runs show the browser windows by default, so a person can see a run and finish a sign-in step in it.
+
+| Where | How to choose | Default |
+|---|---|---|
+| Project | `show_browser` in `automation.yaml` | `true` |
+| Dashboard | "Show the browser while cases run" in Review run, for that run | The project setting |
+| `sta-fw run` | `--show-browser` or `--hide-browser`, for that run | The project setting |
+| pytest | `--headed` | Hidden |
+
+- The dashboard and `sta-fw run` pass `--headed` to pytest for a visible run. History stores the choice in
+  `runs.browser_visible`: `1` visible, `0` hidden, NULL when unknown.
+  Publishing and importing omit it.
+- Windows and macOS can always show a browser. On Linux a window needs `DISPLAY` or `WAYLAND_DISPLAY`. Without
+  either, a visible run falls back to hidden and says so: the Review run summary, the `sta-fw run` output and a
+  plain pytest run each print "No display was found (DISPLAY or WAYLAND_DISPLAY), so the browser stays hidden in
+  this run and a sign-in that needs a person fails". Setup shows a "Visible browser" warning.
+- A visible run is how the framework knows a person may be present. A hidden run never waits for one.
+
+## Saved sign-ins
+
+`App.wait_until_signed_in` saves the app's Playwright storage state (cookies, local storage and IndexedDB) once
+the signed-in condition holds. `App.use_saved_sign_in` loads it into the app's browser in a later case or run.
+
+```mermaid
+flowchart LR
+    A[sign_in action] --> B{use_saved_sign_in}
+    B -- signed in --> Z[case goes on]
+    B -- none, or expired --> C[fill the sign-in form]
+    C --> D{wait_until_signed_in}
+    D -- signed in --> S[save the sign-in] --> Z
+    D -- blocked --> P[hand to a person]
+```
+
+| Rule | Detail |
+|---|---|
+| Where | `<work_folder>/sign-ins/<environment>/<app>-<address hash>.json`, never the output folder. The address hash is the first 12 hex characters of the SHA-256 of the app's `ui_url`, so a sign-in saved for one address is never offered to another |
+| Who reads it | Only the app's own code, through `use_saved_sign_in`. A case that tests the sign-in page itself gets a signed-out browser unless the app loads it |
+| When it expires | `signed_in` does not show within 10 s of opening `url`. The file is deleted and the browser is signed out, so the action signs in again |
+| Size | Files over 20 MB, links and reparse points are ignored |
+
+It is a secret: see [Saved sign-ins](security.md#saved-sign-ins).
+
+## Sign-ins that need a person
+
+`App.wait_until_signed_in(signed_in, within=20s)` polls every 0.5 s until `signed_in` shows. It hands the browser
+to a person when a blocker stays on the page for two polls in a row, or when `within` passes (an unknown blocker).
+The framework never solves a blocker in code.
+
+| Known blocker | How it is spotted |
+|---|---|
+| Captcha | A frame from Cloudflare Turnstile, hCaptcha, reCAPTCHA or Arkose |
+| Browser check | A Cloudflare-style title such as "Just a moment" or text such as "Verify you are human" |
+| Passkey or security key | The page called `navigator.credentials.get` or `create` with `publicKey`. A watcher added to every app browser notes the call and lets it go on |
+| One-time code | A visible field with `autocomplete="one-time-code"` or a code-like name or label, or text such as "Enter the code we sent" |
+
+```mermaid
+sequenceDiagram
+    participant Case
+    participant Files as Run files (work folder)
+    participant Dashboard
+    participant Person
+    Case->>Case: pause the case time limit
+    Case->>Files: waiting/<key>.json and .png
+    Case->>Person: desktop notification, browser to the front
+    Dashboard->>Files: poll every 1 s
+    Dashboard->>Person: notice on every page
+    Person->>Case: finishes the step in the browser
+    Person-->>Dashboard: or Continue / Fail this case
+    Dashboard->>Files: waiting/<key>.answer
+    Case->>Files: remove the waiting files
+    Case->>Case: restart the time limit
+```
+
+| Run | What happens |
+|---|---|
+| Hidden browser | The case fails at once with `Needs a person: <blocker>. Run with a visible browser to finish it yourself` |
+| Visible browser | The case waits. It goes on when `signed_in` shows (the sign-in is saved) or the person selects Continue (nothing is saved) |
+| Fail this case | The case fails with `Failed by a person while it waited: <blocker>` |
+| Nobody answers | After 30 minutes the case fails with `No one finished this within 30m: <blocker>` |
+
+- While a case waits, its [time limit](#case-time-limit) stands still and other workers keep running.
+- `<run files>/waiting/<key>.json` names the case, variant, title, app, blocker and start time, masked. `<key>.png`
+  is a screenshot of the page. The dashboard writes `<key>.answer` (`continue` or `fail`). The case removes all three
+  when the wait ends. `<key>` is the first 16 hex digits of the SHA-256 of the pytest node ID.
+- The desktop notification uses only tools the system already has: a PowerShell `NotifyIcon` balloon on Windows,
+  `osascript` on macOS and `notify-send` on Linux when it is installed. It is skipped otherwise. The text reaches
+  PowerShell and `osascript` through environment variables, never through the command line.
+- `page.bring_to_front()` raises the app's tab. Windows may still keep another window in front; the notification
+  and the dashboard notice cover that.
+- `sta-fw run` prints `<case> waits for you: <blocker>. Finish it in the browser window, or answer it on the
+  dashboard` once per wait.
+
+| Not built yet | Note |
+|---|---|
+| Automated TOTP codes | Generate the code from a secret seed in the app's `secrets:` |
+| Emailed codes | Read the code from a test mailbox |
+| Virtual passkeys | Playwright `context.credentials` with a stored test credential |
 
 ## Suites and selection
 
@@ -401,6 +507,7 @@ that hierarchy if a case moves, is retagged, is removed or never existed in the 
 - `project_owner` records the exact name. The first project to open a database without an owner claims
   it. SQLite's `application_id` header holds a hash of the recorded owner name so backups of owned history
   carry it.
+- `runs.browser_visible` holds `1` for a visible browser, `0` for a hidden one and NULL when unknown. See [Visible browser](#visible-browser).
 - `runs.backup_note` holds a masked "Backup failed: ..." or "Backup skipped: ..." note. It is NULL
   when the backup succeeds or is not attempted. Publishing and importing omit it.
 - Cases without variants use `''` as the variant ID. Timestamps use UTC ISO 8601. Undecodable characters in stored
@@ -480,8 +587,10 @@ separate work folders or machines that use the same environment.
 - It uses xdist even at limit 1 so a case stuck in native code costs one worker and the run can continue.
 
 ```sh
-pytest --env ENV --run-id RUN_ID --selection=FILE --browser BROWSER -n LIMIT --dist loadgroup
+pytest --env ENV --run-id RUN_ID --selection=FILE --browser BROWSER [--headed] -n LIMIT --dist loadgroup
 ```
+
+`--headed` is passed when the run [shows the browser](#visible-browser).
 
 The work folder stays reserved from before collection through the run lock handoff to the pytest child.
 
@@ -682,6 +791,9 @@ deletion or restore a run folder from an interrupted cleanup.
 - Ctrl+C, SIGTERM or SIGHUP from a closed terminal triggers shutdown on Linux and macOS. Ctrl+Break triggers it on
   Windows. SIGHUP is handled only when it has its default action, so a dashboard started under `nohup` keeps
   running after a logout. After shutdown on Ctrl+C the dashboard exits with code 130, without a traceback.
+- Every page shows a "Waiting for you" notice while a case of a running run
+  [waits for a person](#sign-ins-that-need-a-person). It names the case, app and blocker, shows the screenshot and
+  offers "Continue" and "Fail this case". The browser tab title starts with "Waiting for you - " meanwhile.
 - A page that cannot use the work folder shows `The work folder cannot be used: <reasons>`. If it cannot read
   the history, it shows "Could not read the run history on this computer. Check Setup and try again."
   A database file with a second name or a link counts as a work folder problem, so History and Insights never
@@ -700,6 +812,7 @@ unreadable configuration appears as a failed "Project settings" check.
 | Python | Version 3.15 or later |
 | Required packages | Packages are in sync according to `uv sync --locked --check` |
 | Chromium | Launches headless |
+| Visible browser | Shown only as a warning, on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. See [Visible browser](#visible-browser) |
 | Secrets | Shows which names are set or missing for each environment. Values are hidden |
 | App addresses | Probes every environment's addresses and displays only scheme, host and port |
 | Git | Installed |
@@ -748,7 +861,8 @@ HTTP client to keep cookies from passing between apps or environments.
 - "Run suite" opens the summary. "Start run" launches the suite. A suite entry with no match is shown and blocks
   that suite.
 - The summary shows the environment, parallel limit, case count, serial keys and blocking problems. You can
-  change the environment and parallel limit for this run. The summary says traces stay on this machine and are
+  change the environment, parallel limit and "Show the browser while cases run" for this run. The summary says
+  what a sign-in that needs a person does with that choice. The summary says traces stay on this machine and are
   never published. It warns that failure screenshots can be published if screenshots are enabled and at least
   one selected case lacks `no_screenshots`.
   See [Traces and screenshots](security.md#traces-and-screenshots) for retention.
@@ -836,14 +950,15 @@ HTTP client to keep cookies from passing between apps or environments.
 |---|---|
 | `new-project <folder>` | Copies the template and prints the destination. See [Project template](#project-template) |
 | `dashboard` | Starts the dashboard. This is the only command that imports NiceGUI |
-| `run` | Requires either `--suite NAME` or `--selection FILE`, plus `--env ENV`. Accepts `--parallel N` |
+| `run` | Requires either `--suite NAME` or `--selection FILE`, plus `--env ENV`. Accepts `--parallel N` and `--show-browser` or `--hide-browser` |
 | `catalogue` | Lists each app's reusable public actions and their docstrings from the code |
 | `check` | Prints the Setup checks from `sta_fw.setup_checks`. A failure gives a non-zero exit. Warnings alone pass |
 
 ### Run output and exit codes
 
 - `run` uses the same restore, recording and publishing as the dashboard. It runs without starting the dashboard.
-  Chromium runs headless by default. The CLI prints one line per finished variant and a summary with the publish
+  Chromium follows the project's `show_browser` unless `--show-browser` or `--hide-browser` says otherwise. The CLI
+  prints one line per finished variant, a line when a case waits for a person, and a summary with the publish
   state.
   If publication fails, it gives the reason from `runs.publish_reason`.
   It also prints the starter's end note and backup note if present, using the history's backup note as a fallback.
@@ -985,6 +1100,9 @@ Tests marked `windows` exercise Windows-only APIs and skip on other platforms.
 | References indexed by `(key, value)` | `case_refs` and `result_refs` support indexed joins by reference. Adding a key needs no schema migration |
 | Opt-in pytest recording | Debugging runs stay out of shared history |
 | Immutable published files | Closed files avoid competing writes on a share. The marker and manifest handle out-of-order sync |
+| Visible browser by default | A person sees the run and can finish a sign-in step that code must not do. Hidden runs fail fast instead of waiting for nobody |
+| Waiting files in the run's folder | The dashboard and the case are separate processes with no other channel. Files need no new service, stay local and vanish with the wait |
+| Saved sign-ins opt-in per app | A case that tests the sign-in page itself must start signed out |
 | Optional Allure export | Gives teams a second report. `allure-pytest` would record cases twice and can attach unmasked output and logs |
 
 Playwright also records debugging traces and includes an API request client. Selenium is an option only for a site

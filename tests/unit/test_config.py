@@ -91,6 +91,7 @@ def test_loads_valid_project_and_applies_defaults(tmp_path: Path) -> None:
     assert s.screenshots_on_failure is True
     assert s.allure_report is True
     assert s.traces == "failed"
+    assert s.show_browser is True
 
     qa = project.environments["qa"]
     assert qa.production is False
@@ -120,6 +121,7 @@ def test_configured_default_environment_and_reserved_tags(tmp_path: Path) -> Non
             "screenshots_on_failure: false\n"
             "allure_report: false\n"
             "traces: all\n"
+            "show_browser: false\n"
             "tags:\n"
             "  smoke: Quick checks\n"
             "references:\n"
@@ -138,6 +140,7 @@ def test_configured_default_environment_and_reserved_tags(tmp_path: Path) -> Non
     assert project.settings.screenshots_on_failure is False
     assert project.settings.allure_report is False
     assert project.settings.traces == "all"
+    assert project.settings.show_browser is False
     assert project.settings.tags["smoke"] == "Quick checks"
     for reserved in RESERVED_TAGS:
         assert reserved in project.settings.tags
@@ -338,6 +341,7 @@ def test_invalid_secret_names_refused(tmp_path: Path, secrets_yaml: str) -> None
         ("eventually_within: 60", "eventually_within"),
         ("screenshots_on_failure: 'yes'", "screenshots_on_failure"),
         ("allure_report: 1", "allure_report"),
+        ("show_browser: 'no'", "show_browser"),
         ("tags:\n  Smoke: Bad uppercase", "tags"),
         ("tags:\n  p-1: Bad hyphen", "tags"),
         (f"tags:\n  {'a' * 41}: Too long", "tags"),
@@ -357,6 +361,7 @@ def test_invalid_secret_names_refused(tmp_path: Path, secrets_yaml: str) -> None
         "eventually-within-no-unit",
         "screenshots-not-bool",
         "allure-not-bool",
+        "show-browser-not-bool",
         "tag-uppercase",
         "tag-hyphen",
         "tag-too-long",

@@ -268,6 +268,7 @@ class ProjectSettings(BaseModel):
     screenshots_on_failure: StrictBool = True
     allure_report: StrictBool = True
     traces: Literal["failed", "all"] = "failed"
+    show_browser: StrictBool = True
 
     @field_validator("name", mode="before")
     @classmethod

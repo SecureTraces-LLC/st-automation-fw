@@ -21,8 +21,13 @@ class TheInternet(App):
         login.sign_in.click()
 
     def sign_in(self) -> None:
-        """Sign in with the public practice account."""
+        """Sign in with the public practice account, reusing the saved sign-in while it works."""
+        signed_in = SecurePage(self).heading
+        if self.use_saved_sign_in(signed_in, url=SecurePage.path):
+            return
         self._submit_sign_in(self.secret("THE_INTERNET_USERNAME"))
+        # A code, passkey or captcha step would go to a person here; this site has none.
+        self.wait_until_signed_in(signed_in)
 
     def sign_in_with_wrong_password(self) -> None:
         """Submit the practice username with a deliberately altered password."""

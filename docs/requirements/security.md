@@ -44,6 +44,12 @@ that tag.
   by `prod` alone. On Windows, name matching ignores case. The framework also drops `PYTEST_ADDOPTS` and
   `PYTEST_PLUGINS` so shell settings cannot change what runs.
 
+- The desktop notification for a [case that waits for a person](framework.md#sign-ins-that-need-a-person) gets
+  the catalogue child's allowlist plus the desktop session variables (`DISPLAY`, `WAYLAND_DISPLAY`,
+  `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`), never a secret. Its
+  title and text reach PowerShell and `osascript` through two environment variables, so no case or blocker text
+  becomes part of a command.
+
 Stop signals the run's process tree, including browsers. The process handler reports whether all tracked
 processes ended after a bounded wait. Another termination call can retry survivors.
 
@@ -187,6 +193,33 @@ A teardown-only error can be reported after the fixture closes, so it can leave 
 The framework discards the other traces. It never publishes traces or puts them in reports.
 Text masking cannot remove sensitive data from screenshot pixels. Tag cases with sensitive screens
 `no_screenshots` unless the project sets `screenshots_on_failure: false`. Both settings leave trace retention intact.
+
+## Saved sign-ins
+
+A [saved sign-in](framework.md#saved-sign-ins) is an app's Playwright storage state: its cookies, local storage
+and IndexedDB, which hold live session tokens. Anyone with the file is signed in as the test user until the
+session ends, so it is a secret.
+
+| Rule | Why |
+|---|---|
+| Stored only in `<work_folder>/sign-ins/<environment>/<app>-<address hash>.json` | The work folder is local and outside git and synced folders; the output folder is shared |
+| Created readable by the current user only (mode `0600` on POSIX; the user's own folder ACL on Windows) | Other accounts on the machine cannot copy the session |
+| Written atomically, never through a link or reparse point; read only from a regular file of at most 20 MB | A planted link cannot redirect the write or the read |
+| Never published, put in a report or the history database, or backed up | Only this machine's runs can use it |
+| Deleted when it stops working | A dead session is not kept around |
+
+Delete `<work_folder>/sign-ins/` to sign every app out, for example after the test user's password changes.
+Trace files can hold the same cookies; see [Traces and screenshots](#traces-and-screenshots).
+
+## Cases that wait for a person
+
+- The framework never solves a captcha, a browser check, a code or a passkey prompt in code. A person finishes it
+  in the visible browser. Codes never pass through the dashboard.
+- The waiting files (`waiting/<key>.json`, `.png` and `.answer`) stay in the run's local files folder and are
+  removed when the wait ends. The screenshot can show a sign-in page, so it is never published. The dashboard
+  shows it only to its own loopback origin, behind the [request guard](#dashboard-requests).
+- Continue and Fail write only `continue` or `fail` to a file whose name the dashboard builds from a validated
+  16-hex-digit key. The case reads nothing else from that file.
 
 ## Published runs and History
 

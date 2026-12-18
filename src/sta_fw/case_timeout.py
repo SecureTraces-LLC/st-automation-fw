@@ -10,7 +10,8 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from types import FrameType
@@ -43,6 +44,15 @@ type SetAsyncExcFunc = Callable[[ctypes.c_ulong, object], int]
 type ClockFunc = Callable[[], float]
 
 _DEADLINE_KEY: pytest.StashKey[float] = pytest.StashKey()
+
+
+@dataclass
+class _Phase:
+    item: pytest.Item
+    name: FailurePhase
+    message: str
+    # When this phase's limit runs out, by the plugin's clock.
+    deadline: float
 
 
 # pytest.fail's exception is a BaseException, so broad `except Exception` handlers and eventually()
@@ -277,6 +287,7 @@ class _CaseTimeoutPlugin:
         self._clock = clock
         # The current phase's disarm until it has completed.
         self._armed: DisarmFunc | None = None
+        self._phase: _Phase | None = None
 
     def _item_limit(self, item: pytest.Item) -> timedelta:
         own = timeout_marker_limit(item)
@@ -359,6 +370,7 @@ class _CaseTimeoutPlugin:
             seconds = deadline - self._clock()
             if seconds <= 0:
                 raise CaseTimedOut(message)
+        self._phase = _Phase(item, phase, message, self._clock() + seconds)
         arm_failure: str | None = None
         try:
             self._armed = self._arm(item, seconds, message, phase)
@@ -370,10 +382,38 @@ class _CaseTimeoutPlugin:
         try:
             result = yield
         finally:
+            self._phase = None
             self._disarm_current()
         if arm_failure is not None:
             pytest.fail(arm_failure, pytrace=False)
         return result
+
+    @contextlib.contextmanager
+    def paused(self, item: pytest.Item) -> Iterator[None]:
+        """Stops the clock of `item`'s current phase while a person finishes a step for it."""
+        current = self._phase
+        if current is None or current.item is not item or self._armed is None:
+            yield
+            return
+        self._disarm_current()
+        started = self._clock()
+        try:
+            yield
+        finally:
+            waited = self._clock() - started
+            current.deadline += waited
+            if current.name != "teardown" and _DEADLINE_KEY in item.stash:
+                item.stash[_DEADLINE_KEY] += waited
+            if self._phase is current:
+                seconds = max(current.deadline - self._clock(), _OVERDUE_TIMER_SECONDS)
+                try:
+                    self._armed = self._arm(item, seconds, current.message, current.name)
+                except Exception as exc:
+                    detail = type(exc).__name__
+                    pytest.fail(
+                        f"The case time limit could not be started again ({detail})",
+                        pytrace=False,
+                    )
 
     # The timer runs only inside the setup, call and teardown phases, where pytest reports an
     # exception as the case's outcome; outside them it would end the session.
@@ -403,6 +443,15 @@ class _CaseTimeoutPlugin:
 
     def pytest_runtest_logfinish(self, nodeid: str, location: tuple[str, int | None, str]) -> None:
         self._disarm_current()
+
+
+def case_time_paused(item: pytest.Item | None) -> contextlib.AbstractContextManager[None]:
+    """Stops the case time limit of `item` while a person finishes a step for it; has no effect
+    outside a phase the limit watches."""
+    plugin = None if item is None else item.config.pluginmanager.get_plugin(_PLUGIN_NAME)
+    if item is None or not isinstance(plugin, _CaseTimeoutPlugin):
+        return contextlib.nullcontext()
+    return plugin.paused(item)
 
 
 def configure_case_timeout(config: pytest.Config, project: Project) -> None:

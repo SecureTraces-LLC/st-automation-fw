@@ -24,7 +24,6 @@ from sta_fw.backup import (
     restore_project_database,
     save_backup,
 )
-from sta_fw.catalogue import child_environment
 from sta_fw.config import ConfigError, Project
 from sta_fw.dashboard.cases_page import render_cases_page
 from sta_fw.dashboard.display import display_masker
@@ -36,7 +35,9 @@ from sta_fw.dashboard.run_store import RUNS, stop_started_runs
 from sta_fw.dashboard.setup_page import FolderOpener, render_setup_page
 from sta_fw.dashboard.sources import DASHBOARD_TITLE, load_configuration, work_folder_problem
 from sta_fw.dashboard.styles import DASHBOARD_CSS
+from sta_fw.dashboard.waiting_notice import render_waiting_notice
 from sta_fw.database import DatabaseError, database_path
+from sta_fw.desktop import desktop_environment
 from sta_fw.folders import Folders
 from sta_fw.runner import recover_abandoned_runs
 from sta_fw.setup_checks import WhichLookup
@@ -57,30 +58,13 @@ _NAV_LINKS = (
 )
 
 
-_DESKTOP_SESSION_VARS = (
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "XDG_RUNTIME_DIR",
-    "XDG_CURRENT_DESKTOP",
-    "XDG_SESSION_TYPE",
-)
-
-
-def _desktop_environment(source: Mapping[str, str]) -> dict[str, str]:
-    env = child_environment(source)
-    # A desktop file manager needs the session's display and message-bus variables to open a window.
-    env.update({name: source[name] for name in _DESKTOP_SESSION_VARS if name in source})
-    return env
-
-
 def _spawn_detached(
     args: Sequence[str],
     *,
     environ: Mapping[str, str] | None = None,
     runner: Callable[..., object] | None = None,
 ) -> None:
-    env = _desktop_environment(os.environ if environ is None else environ)
+    env = desktop_environment(os.environ if environ is None else environ)
     launch = subprocess.Popen if runner is None else runner
     creationflags = 0
     if sys.platform == "win32":
@@ -127,7 +111,7 @@ def _open_desktop_path(
             try:
                 outcome = subprocess.run(  # noqa: S603
                     args,
-                    env=_desktop_environment(os.environ),
+                    env=desktop_environment(os.environ),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -181,7 +165,7 @@ def open_artifact_file(
     )
 
 
-def _render_shell(title: str, *, active: str) -> ui.label:
+def _render_shell(title: str, project_root: Path, *, active: str) -> ui.label:
     ui.colors(primary=_PRIMARY_COLOR)
     ui.add_css(DASHBOARD_CSS)
     # Quasar's q-page already renders the page's single <main> landmark; target it directly.
@@ -198,6 +182,7 @@ def _render_shell(title: str, *, active: str) -> ui.label:
                 if active == name:
                     ui.page_title(f"{text} - {title}")
                     link.props('aria-current="page"')
+    render_waiting_notice(project_root)
     return heading
 
 
@@ -314,7 +299,7 @@ def build_dashboard(
     _DASHBOARD_STATE["project_root"] = project_root if backup_on_close else None
     if _close_on_shutdown not in app._shutdown_handlers:
         app.on_shutdown(_close_on_shutdown)
-    render_shell = partial(_render_shell, project_title)
+    render_shell = partial(_render_shell, project_title, project_root)
 
     @ui.page("/")
     def index() -> None:

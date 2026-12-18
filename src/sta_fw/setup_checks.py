@@ -23,6 +23,7 @@ from playwright.sync_api import sync_playwright
 
 from sta_fw.catalogue import child_environment
 from sta_fw.config import ConfigError, Project
+from sta_fw.desktop import can_show_browser
 from sta_fw.folders import DriveTypeLookup, FolderProblem, Folders, PathResolver, folder_problems
 from sta_fw.secrets import missing_secrets
 from sta_fw.tools import BUN_MISSING, TESTED_ALLURE_VERSION, find_allure_tools
@@ -270,6 +271,25 @@ def check_playwright_browser(
         detail="Chromium could not be launched",
         fix="uv run playwright install chromium",
     )
+
+
+def check_browser_display(
+    *, environ: Mapping[str, str] = os.environ, platform: str = sys.platform
+) -> list[CheckResult]:
+    """A warning when browser windows cannot show here; nothing when they can."""
+    if can_show_browser(environ, platform=platform):
+        return []
+    return [
+        CheckResult(
+            name="Visible browser",
+            status="warning",
+            detail=(
+                "No display was found (DISPLAY or WAYLAND_DISPLAY), so runs hide the browser "
+                "and a sign-in that needs a person fails"
+            ),
+            fix="Start the dashboard from a desktop session to show the browser",
+        )
+    ]
 
 
 def check_secrets(
@@ -640,6 +660,7 @@ def run_checks(
         check_python_version(version_info=python_version),
         check_locked_packages(project.root, which=lookup, run_command=run_command),
         check_playwright_browser(chromium_launch=chromium_launch),
+        *check_browser_display(environ=environ, platform=platform),
     ]
     results.extend(check_secrets(project, environ=environ, dotenv=dotenv))
     results.extend(check_app_addresses(project, http_client=http_client))

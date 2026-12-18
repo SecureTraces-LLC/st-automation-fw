@@ -5,6 +5,8 @@ import logging
 import sqlite3
 import subprocess
 from collections.abc import Sequence
+from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1630,3 +1632,25 @@ def test_finish_run_still_marks_stopped_cases_when_a_fallback_line_is_bad(tmp_pa
     finally:
         conn.close()
     assert status == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("visible", "stored"),
+    [(True, 1), (False, 0), (None, None)],
+    ids=["shown", "hidden", "unknown"],
+)
+def test_the_browser_visibility_is_stored_as_one_zero_or_null(
+    tmp_path: Path, visible: bool | None, stored: int | None
+) -> None:
+    db_path = database_path(tmp_path)
+    ensure_database(db_path)
+    run_id = "20261216T101500Z_HOST_abc123"
+    recorder = RunRecorder(db_path, run_id, run_files_dir(tmp_path, run_id), Masker([]))
+
+    recorder.create_run(replace(_metadata(run_id), browser_visible=visible))
+
+    with closing(connect_database(db_path)) as conn:
+        row = conn.execute(
+            "SELECT browser_visible FROM runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+    assert row["browser_visible"] == stored

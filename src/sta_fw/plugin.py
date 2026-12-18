@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from sta_fw import __version__
-from sta_fw.apps import add_app_options, configure_apps
+from sta_fw.apps import BROWSER_NOTE_KEY, add_app_options, configure_apps
 from sta_fw.case_timeout import configure_case_timeout
 from sta_fw.catalogue import write_catalogue
 from sta_fw.config import READ_ONLY_TAG, ConfigError, Project, load_project, production_refusals
@@ -24,6 +24,7 @@ from sta_fw.markers import (
 from sta_fw.masking import MASKER_KEY, run_secrets, secret_variant_problem, short_secrets_problem
 from sta_fw.recorder_plugin import add_recorder_options, configure_recorder
 from sta_fw.runs import add_run_options, configure_run, current_machine
+from sta_fw.saved_sign_ins import configure_saved_sign_ins
 from sta_fw.secrets import declare_run_secrets, end_run_secrets
 from sta_fw.selection_plugin import (
     add_selection_options,
@@ -194,6 +195,7 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[_SECRET_VALUES_KEY] = values
     config.stash[MASKER_KEY] = masker
     configure_run(config, folders.work, current_machine())
+    configure_saved_sign_ins(config, folders.work, env_name)
     configure_steps(config, project)
     configure_case_timeout(config, project)
     configure_recorder(config, project, env_name, folders, catalogue_key=CATALOGUE_KEY)
@@ -337,4 +339,6 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
     env_name = config.stash.get(ENV_NAME_KEY, None)
     if env_name is not None:
         lines.append(f"environment: {env_name}")
+    if (note := config.stash.get(BROWSER_NOTE_KEY, None)) is not None:
+        lines.append(f"browser: {note}")
     return lines

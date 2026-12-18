@@ -401,6 +401,10 @@ def test_app_page_closes_context_and_stays_unused_when_new_page_raises() -> None
             self.timeout: int | None = None
             self.tracing = _FakeTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             self.timeout = timeout
 
@@ -470,6 +474,10 @@ def test_app_page_starts_tracing_and_release_stops_or_saves_trace(tmp_path: Path
             self.closed = False
             self.tracing = _FakeTracing(stop_error=stop_error)
             self.page = object()
+
+        def add_init_script(self, script: str) -> None:
+
+            del script
 
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
@@ -560,6 +568,10 @@ def test_release_refuses_symlinked_traces_folder_and_file_and_stops_tracing(
         def __init__(self) -> None:
             self.closed = False
             self.tracing = _FakeTracing()
+
+        def add_init_script(self, script: str) -> None:
+
+            del script
 
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
@@ -652,6 +664,10 @@ def test_app_page_closes_context_when_tracing_start_raises() -> None:
             self.closed = False
             self.tracing = _BrokenTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
 
@@ -724,6 +740,10 @@ def test_opened_pages_returns_only_apps_with_opened_pages_sorted() -> None:
         def __init__(self, page: object) -> None:
             self._page = page
             self.tracing = _FakeTracing()
+
+        def add_init_script(self, script: str) -> None:
+
+            del script
 
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
@@ -803,6 +823,10 @@ def test_opened_pages_includes_popup_pages_in_order_and_skips_closed_pages() -> 
         def __init__(self, pages: list[_FakePage]) -> None:
             self.pages = pages
             self.tracing = _FakeTracing()
+
+        def add_init_script(self, script: str) -> None:
+
+            del script
 
         def set_default_timeout(self, timeout: int) -> None:
             del timeout

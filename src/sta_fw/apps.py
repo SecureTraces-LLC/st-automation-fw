@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import json
 import sys
 import threading
+import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -17,16 +20,21 @@ from playwright.sync_api import (
     BrowserContext,
     BrowserType,
     Expect,
+    Locator,
     Page,
     Playwright,
     sync_playwright,
 )
 from playwright.sync_api import Error as PlaywrightError
 
+from sta_fw.blockers import WEBAUTHN_WATCH_SCRIPT, name_blocker, read_page_facts
 from sta_fw.config import AppEnvironment, ConfigError, Project, resolve_inside
+from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import write_inside
+from sta_fw.handover import POLL_MS, CaseLink, wait_for_person
 from sta_fw.records import case_record
 from sta_fw.runs import RUN_KEY
+from sta_fw.saved_sign_ins import SAVED_SIGN_INS_KEY, SavedSignIns
 from sta_fw.secrets import Secret, secret_name_for_message
 from sta_fw.secrets import secret as read_secret
 from sta_fw.steps import item_case_and_variant, trace_filename
@@ -35,9 +43,17 @@ SUPPORTED_BROWSERS: tuple[str, ...] = ("chromium", "firefox", "webkit")
 
 APPS_USED_KEY: pytest.StashKey[list[str]] = pytest.StashKey()
 BROWSER_PROVIDER_KEY: pytest.StashKey[BrowserProvider] = pytest.StashKey()
+# Why the run's browser differs from what was asked, for the report header.
+BROWSER_NOTE_KEY: pytest.StashKey[str] = pytest.StashKey()
 _ACTIVE_APPS_KEY: pytest.StashKey[list[App]] = pytest.StashKey()
 
 _BROWSER_PROVIDER_FIXTURE = "_sta_fw_browser_provider"
+# How long a saved sign-in may take to show the signed-in page before it counts as expired.
+SAVED_SIGN_IN_CHECK = timedelta(seconds=10)
+# How long a sign-in may take before something on the page is taken to need a person.
+SIGN_IN_WITHIN = timedelta(seconds=20)
+# A blocker counts once it is still there a poll later, so a page passing through one does not.
+_BLOCKER_SIGHTINGS = 2
 
 
 class AppConfigError(Exception):
@@ -64,6 +80,11 @@ class BrowserProvider:
     @property
     def start_count(self) -> int:
         return self._start_count
+
+    @property
+    def visible(self) -> bool:
+        """Whether the browser windows show, so a person can finish a step in them."""
+        return self._headed
 
     def _browser_type(self, pw: Playwright) -> BrowserType:
         if self._browser_name == "chromium":
@@ -123,6 +144,8 @@ class App:
         self._api: httpx.Client | None = None
         self._api_lock = threading.Lock()
         self._used = False
+        self._link = CaseLink()
+        self._saved_sign_ins: SavedSignIns | None = None
         # Per-app Expect keeps each app's timeout separate from Playwright's global default.
         self._expect = Expect()
         self._expect.set_options(timeout=config.timeout_ms)
@@ -152,6 +175,7 @@ class App:
             tracing_started = False
             try:
                 context.set_default_timeout(self._config.timeout_ms)
+                context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
                 context.tracing.start(screenshots=True, snapshots=True, sources=False)
                 tracing_started = True
                 page = context.new_page()
@@ -197,6 +221,81 @@ class App:
     @property
     def expect(self) -> Expect:
         return self._expect
+
+    def use_saved_sign_in(
+        self, signed_in: Locator, *, url: str = "/", within: timedelta = SAVED_SIGN_IN_CHECK
+    ) -> bool:
+        """Loads this app's saved sign-in for the environment, opens `url` and returns True once
+        `signed_in` shows. Returns False when there is none, or when it no longer works: it is
+        then forgotten and the browser is left signed out."""
+        store = self._saved_sign_ins
+        raw = None if store is None else store.read(self._name, self._config.ui_url)
+        if store is None or raw is None:
+            return False
+        try:
+            state: object = json.loads(raw)
+        except ValueError:
+            state = None
+        page = self.page
+        if not isinstance(state, dict):
+            store.forget(self._name, self._config.ui_url)
+            return False
+        page.context.set_storage_state(state)  # type: ignore[arg-type]
+        page.goto(url)
+        try:
+            signed_in.wait_for(state="visible", timeout=within.total_seconds() * 1000)
+        except PlaywrightError:
+            store.forget(self._name, self._config.ui_url)
+            page.context.set_storage_state({"cookies": [], "origins": []})
+            return False
+        return True
+
+    def wait_until_signed_in(
+        self, signed_in: Locator, *, within: timedelta = SIGN_IN_WITHIN
+    ) -> None:
+        """Waits until `signed_in` shows, then saves this app's sign-in for later cases and runs.
+
+        When the page shows a captcha, a browser check, a one-time code field or a passkey prompt,
+        or `signed_in` does not show within `within`, the browser goes to a person: in a run with
+        a visible browser, the case waits for them (the case time limit stands still); otherwise it
+        fails at once. The case goes on once `signed_in` shows or the person presses Continue on
+        the dashboard."""
+        page = self.page
+        ends = time.monotonic() + within.total_seconds()
+        seen: str | None = None
+        sightings = 0
+        blocker: str | None = None
+        while blocker is None:
+            if signed_in.is_visible():
+                self._save_sign_in()
+                return
+            try:
+                found = name_blocker(read_page_facts(page))
+            except PlaywrightError:
+                # The page navigated during the read, as a sign-in usually does; look again.
+                found = None
+            sightings = sightings + 1 if found is not None and found == seen else 1
+            seen = found
+            if found is not None and sightings >= _BLOCKER_SIGHTINGS:
+                blocker = found
+            elif time.monotonic() >= ends:
+                blocker = (
+                    f"Signing in to {self._name} did not finish within "
+                    f"{int(within.total_seconds())}s; something on the page may need you"
+                )
+            else:
+                page.wait_for_timeout(POLL_MS)
+        if wait_for_person(
+            page, blocker, app=self._name, link=self._link, done=signed_in.is_visible
+        ):
+            self._save_sign_in()
+
+    def _save_sign_in(self) -> None:
+        store = self._saved_sign_ins
+        if store is None or self._context is None:
+            return
+        state = self._context.storage_state(indexed_db=True)
+        store.save(self._name, self._config.ui_url, json.dumps(state).encode("utf-8"))
 
     def _release(
         self,
@@ -416,6 +515,7 @@ def _make_app_fixture(
     env_name: str,
     app_env: AppEnvironment,
     trace_mode: Literal["failed", "all"],
+    project_name: str,
 ) -> object:
     def _app_fixture(
         self: object,
@@ -428,6 +528,12 @@ def _make_app_fixture(
         if isinstance(node, pytest.Item):
             active = node.stash.setdefault(_ACTIVE_APPS_KEY, [])
             active.append(instance)
+            instance._link = CaseLink(
+                item=node,
+                person_present=_sta_fw_browser_provider.visible,
+                project_name=project_name,
+            )
+            instance._saved_sign_ins = node.config.stash.get(SAVED_SIGN_INS_KEY, None)
         try:
             yield instance
         finally:
@@ -487,6 +593,10 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
     raw_browser = config.getoption("--browser")
     browser_name = raw_browser if isinstance(raw_browser, str) else "chromium"
     headed = bool(config.getoption("--headed"))
+    if headed and not can_show_browser():
+        headed = False
+        # pytest's terminal is not set up yet; the report header shows the note.
+        config.stash[BROWSER_NOTE_KEY] = NO_DISPLAY_NOTE
     try:
         provider = BrowserProvider(browser_name, headed=headed)
     except AppConfigError as exc:
@@ -503,6 +613,7 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
             env_name,
             env_config.apps[app_name],
             project.settings.traces,
+            project.settings.name,
         )
         for app_name, app_cls in app_classes.items()
     }

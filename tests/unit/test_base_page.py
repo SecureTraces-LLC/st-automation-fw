@@ -39,6 +39,10 @@ class _FakeContext:
         self.closed = False
         self.tracing = _FakeTracing()
 
+    def add_init_script(self, script: str) -> None:
+
+        del script
+
     def set_default_timeout(self, timeout: int) -> None:
         self.timeout = timeout
 

@@ -82,6 +82,7 @@ The starter's `automation.yaml` sets `name` and `default_environment: qa`. These
 | `screenshots_on_failure` | Capture screenshots on failed steps, default `true` |
 | `traces` | `failed` (default) or `all` |
 | `allure_report` | Try to generate Allure, default `true` |
+| `show_browser` | Show the browser windows during runs, default `true`. See [Sign-ins that need a person](#sign-ins-that-need-a-person) |
 
 Without `tags` the defaults are `smoke`, `regression`, `p1`, `p2` and `p3`. `read_only` and `no_screenshots`
 are always available. Without `references` the key is `jira`. For example, `references: {site: Practice site page}`
@@ -238,12 +239,54 @@ class TheInternet(App):
 | `App.api` | An httpx client with the app's `api_url` as base URL and its timeout. |
 | `App.expect(...)` | Waiting assertions such as `to_be_visible()` on a locator or the page, with the app's `timeout_ms`. Use `app.expect(locator)` in actions. |
 | `App.secret(name)` | A `Secret` for one of the app's declared names. `.reveal()` returns the value. |
+| `App.use_saved_sign_in(signed_in, url="/")` | Loads the app's saved sign-in, opens `url`, and returns `True` once the `signed_in` locator shows. |
+| `App.wait_until_signed_in(signed_in, within=...)` | Waits for `signed_in`, hands the browser to a person when a sign-in step needs one, then saves the sign-in. |
 | `BasePage(app)` | A page object on the app's page. `.open()` goes to `path` and returns the page object. |
 
 For pages you own, add an accessibility check with `sta_fw.a11y.assert_accessible(page)`. `App.secret()`
 restricts access to the app's declared names. `sta_fw.secret(name)` can read a name declared anywhere in the
 selected environment. Read at run time and reveal only where the value is submitted, such as a form field or
 header.
+
+### Sign-ins that need a person
+
+Many sites add a step after the password that code must not do: a captcha, a Cloudflare check, a code from an
+email, a text message or an authenticator app, or a passkey. The framework never solves these. It saves a
+sign-in once a person has finished it, and reuses it in later cases and runs until it stops working.
+
+```python
+# apps/crm/actions.py
+from sta_fw import App
+
+
+class Crm(App):
+    def sign_in(self) -> None:
+        """Sign in, reusing the saved sign-in while it works."""
+        signed_in = self.page.get_by_role("button", name="Sign out")
+        if self.use_saved_sign_in(signed_in, url="/home"):
+            return
+        self.page.goto("/login")
+        self.page.get_by_label("Email").fill(self.secret("CRM_USER").reveal())
+        self.page.get_by_label("Password").fill(self.secret("CRM_PASSWORD").reveal())
+        self.page.get_by_role("button", name="Sign in").click()
+        self.wait_until_signed_in(signed_in)
+```
+
+`wait_until_signed_in` waits up to 20 s by default (`within=timedelta(...)` changes it). It hands the browser to a
+person when the page shows a captcha, a browser check, a one-time code field or a passkey prompt, or when the
+sign-in does not finish in time.
+
+| Run | What happens when a person is needed |
+|---|---|
+| Browser shown (the default) | The browser comes to the front, a desktop notification appears and every dashboard page shows **Waiting for you**. The person finishes the step in the browser; the case goes on by itself. **Continue** goes on without waiting; **Fail this case** fails it. The case time limit stands still meanwhile, up to 30 minutes. |
+| Browser hidden | The case fails at once with `Needs a person: <what blocked it>`. |
+
+Choose per run with **Show the browser while cases run** in **Review run**, or `--show-browser` and
+`--hide-browser` on `sta-fw run`. Direct pytest shows the browser only with `--headed`.
+
+Saved sign-ins live in the work folder under `sign-ins/<environment>/<app>-<address hash>.json`. They hold live session cookies:
+never copy, share or commit them. Delete the `sign-ins` folder to sign every app out. A case that tests the
+sign-in page itself does not call `use_saved_sign_in`, so it starts signed out.
 
 ## Write a case
 
@@ -318,6 +361,7 @@ without variants, or the parametrization ID for a specific variant.
 | Run from the project root | Command |
 |---|---|
 | Record and publish a suite | `uv run --locked sta-fw run --suite smoke --env qa --parallel 2` |
+| The same with the browser hidden | `uv run --locked sta-fw run --suite smoke --env qa --hide-browser` |
 | Record and publish an exact selection | `uv run --locked sta-fw run --selection ../health-selection.json --env qa` |
 | Run one starter case directly | `uv run --locked pytest --env qa workflows/service/health/test_health.py::test_health_endpoint_responds` |
 | Run one public practice case directly | `uv run --locked pytest --env public workflows/content/posts/test_jsonplaceholder.py::test_known_comment_is_visible` |
@@ -339,7 +383,7 @@ Projects disable pytest's cache, so `--lf` is unavailable. To rerun failed cases
 | Dashboard page | What to do |
 |---|---|
 | Setup | Check tools, addresses, missing secret names and resolved run folders. |
-| Cases | Select cases and choose **Run selected**, or choose **Run suite**. Review the environment and worker limit, then choose **Start run**. |
+| Cases | Select cases and choose **Run selected**, or choose **Run suite**. Review the environment, worker limit and whether to show the browser, then choose **Start run**. |
 | Run | Follow case and step progress. Stop a run started by this dashboard if needed. |
 | History | Open a finished run's reports and local traces. |
 | Insights | Inspect pass rates and drill into cases by area, workflow, app, tag or reference. |
@@ -376,7 +420,9 @@ that ran the case. `no_screenshots` leaves tracing active.
   or `.env`. Keep secret values out of code, data, Git, logs, reports and chat.
 - Production is read-only. With `production: true`, every selected case must have `read_only`. Apply that tag
   only to cases that change nothing. Get your team's approval before adding a production environment file.
-- Never share, publish or commit traces. Use `no_screenshots` for cases that could display credentials.
+- Never share, publish or commit traces or saved sign-ins. Use `no_screenshots` for cases that could display
+  credentials.
+- Never solve a captcha, a browser check, a code or a passkey prompt in code. Let a person finish it.
 - Keep everything a run writes outside the repo. Keep custom logs, exports and fixtures that write files
   outside the repo too.
 

@@ -53,6 +53,17 @@ and opens it in the browser by default.
 
 The five dashboard pages are Setup, Cases, Run, History and Insights.
 
+### Sign-ins that need a person
+
+Runs show the browser by default (`show_browser: true` in `automation.yaml`). When a site asks for a captcha, a
+Cloudflare check, a one-time code or a passkey, an app action that calls `wait_until_signed_in` hands the browser
+to a person: a desktop notification appears, the browser comes to the front and every dashboard page shows
+**Waiting for you** with **Continue** and **Fail this case**. The case time limit stands still meanwhile. A run with
+a hidden browser fails such a case at once with "Needs a person". The finished sign-in is saved in the local work
+folder and reused until it stops working. See
+[Sign-ins that need a person](docs/requirements/framework.md#sign-ins-that-need-a-person) and the
+[usage guide](src/sta_fw/template/docs/guide.md#sign-ins-that-need-a-person).
+
 ## Set up a client project
 
 Tests live in a client project: a separate Git repository per product, created from a framework release. Do this
@@ -184,7 +195,9 @@ Run these commands from a client project. Use `uv run --locked` if you use its u
 | `sta-fw check` | Prints readiness checks |
 | `sta-fw check --fix` | Offers available tool installs in a terminal. See [Setup fixes](docs/requirements/framework.md#setup-fixes) |
 
-Add `--parallel N` to override the worker limit for an unattended run. The CLI prints each finished variant and
+Add `--parallel N` to override the worker limit for an unattended run, and `--show-browser` or `--hide-browser`
+to override `show_browser`. Hide the browser for a run nobody watches, so a sign-in that needs a person fails at
+once instead of waiting. The CLI prints each finished variant and
 the final summary without opening the dashboard.
 
 Run these commands from the framework repository root.
@@ -228,6 +241,7 @@ st-automation-fw/
 │   ├── apps.py               # App base class, app fixtures and one browser per worker
 │   ├── backup.py             # local history backup and restore
 │   ├── base_page.py          # page object base class
+│   ├── blockers.py           # names captchas, browser checks, codes and passkey prompts on a page
 │   ├── case_timeout.py       # case time limit
 │   ├── catalogue.py          # case catalogue collection in a child process
 │   ├── cleanup.py            # removal of old local and published run folders
@@ -238,8 +252,10 @@ st-automation-fw/
 │   │   ├── sources.py        # shared page checks
 │   │   └── display.py        # shared formatting
 │   ├── database.py           # SQLite history, connections and schema upgrades
+│   ├── desktop.py            # whether a browser window can show, and desktop notifications
 │   ├── files.py              # atomic writes and size-bounded reads
 │   ├── folders.py            # work and output folder checks
+│   ├── handover.py           # cases that wait for a person and the dashboard's Continue and Fail
 │   ├── hookspecs.py          # pytest hooks for step start, step finish and case finish
 │   ├── markers.py            # case markers, titles, catalogue entries and sorting
 │   ├── masking.py            # text masking
@@ -256,6 +272,7 @@ st-automation-fw/
 │   ├── runlock.py            # lock for one recorded run per work folder
 │   ├── runner.py             # start, stop and finalise runs
 │   ├── runs.py               # run IDs and run folders
+│   ├── saved_sign_ins.py     # saved sign-ins per app and environment in the work folder
 │   ├── schema/               # numbered SQL files for creating and upgrading history
 │   ├── secrets.py            # secret lookup and the Secret type
 │   ├── selection.py          # case selection from suites and selection files

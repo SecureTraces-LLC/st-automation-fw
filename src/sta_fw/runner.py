@@ -34,6 +34,7 @@ from sta_fw.config import (
     production_refusals,
 )
 from sta_fw.database import HISTORY_ERROR, DatabaseError, database_path
+from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.folders import Folders, folder_problems, resolve_folders, work_folder_message
 from sta_fw.markers import CatalogueEntry
@@ -86,6 +87,8 @@ class RunRequest:
     parallel_limit: int | None = None
     browser: str = "chromium"
     suite: Suite | None = None
+    # None follows the project's show_browser setting.
+    show_browser: bool | None = None
 
 
 class RunStartError(Exception):
@@ -205,6 +208,7 @@ def pytest_command(
     browser: str,
     parallel_limit: int,
     boundary: Sequence[str],
+    show_browser: bool = False,
 ) -> list[str]:
     """The run's pytest command; `boundary` comes from `project_boundary_args`."""
     cmd = [
@@ -218,6 +222,7 @@ def pytest_command(
         f"--selection={selection_file}",
         "--browser",
         browser,
+        *(["--headed"] if show_browser else []),
         "-p",
         "no:cacheprovider",
         *boundary,
@@ -259,6 +264,20 @@ def _checked_parallel_limit(request: RunRequest, project: Project) -> int:
     if isinstance(limit, bool) or not isinstance(limit, int) or not low <= limit <= high:
         raise RunStartError(f"Parallel limit must be between {low} and {high}")
     return limit
+
+
+def shown_browser(
+    request: RunRequest,
+    project: Project,
+    environ: Mapping[str, str] = os.environ,
+    *,
+    platform: str = sys.platform,
+) -> tuple[bool, str | None]:
+    """Whether the run shows its browser, and why not when it was asked to but cannot."""
+    wanted = project.settings.show_browser if request.show_browser is None else request.show_browser
+    if wanted and not can_show_browser(environ, platform=platform):
+        return False, NO_DISPLAY_NOTE
+    return wanted, None
 
 
 def _os_detail(exc: OSError) -> str:
@@ -353,6 +372,8 @@ class RunningRun:
     ) -> None:
         self.run_id = run_id
         self.backup_note: str | None = None
+        # Set by the starter when the run differs from what was asked, e.g. a hidden browser.
+        self.start_note: str | None = None
         self._tree = tree
         self._recorder = recorder
         self._masker = masker
@@ -398,6 +419,10 @@ class RunningRun:
 
     def progress(self) -> RunSnapshot | None:
         return read_run_snapshot(self._recorder.db_path, self.run_id)
+
+    @property
+    def files_dir(self) -> Path:
+        return self._recorder.files_dir
 
     def output_tail(self) -> str:
         # Checked before reading, so output that arrives in between is never taken as complete.
@@ -658,6 +683,7 @@ def _start_claimed(
             f"The run's pytest settings cannot be written{_os_detail(exc)}"
         ) from None
     git_commit, git_dirty = read_git_revision(project.root)
+    visible, visible_note = shown_browser(request, project, environ)
     created = False
     try:
         recorder.create_run(
@@ -672,6 +698,7 @@ def _start_claimed(
                 git_dirty=git_dirty,
                 browser=request.browser,
                 framework_version=__version__,
+                browser_visible=visible,
             )
         )
         created = True
@@ -694,6 +721,7 @@ def _start_claimed(
         browser=request.browser,
         parallel_limit=limit,
         boundary=boundary,
+        show_browser=visible,
     )
     try:
         work_lock.hand_off()
@@ -722,6 +750,7 @@ def _start_claimed(
             environ=environ,
             on_finished=on_finished,
         )
+        run.start_note = visible_note
         run._begin()
     except BaseException:
         with contextlib.suppress(OSError):

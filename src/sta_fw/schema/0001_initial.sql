@@ -51,6 +51,7 @@ CREATE TABLE runs (
     git_commit TEXT,
     git_dirty INTEGER,
     browser TEXT NOT NULL,
+    browser_visible INTEGER,
     framework_version TEXT NOT NULL,
     started_at TEXT NOT NULL,
     finished_at TEXT,

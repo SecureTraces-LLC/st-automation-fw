@@ -42,6 +42,7 @@ from sta_fw.setup_checks import (
     _default_run_command,
     check_allure_tools,
     check_app_addresses,
+    check_browser_display,
     check_git,
     check_locked_packages,
     check_output_folder,
@@ -837,7 +838,7 @@ def test_run_checks_preserves_fixed_order(tmp_path: Path) -> None:
             run_command=fake_run,
             chromium_launch=lambda: True,
             http_client=client,
-            environ={"SHOP_TOKEN": "present-value", "BUN_INSTALL": str(bun_home)},
+            environ={"SHOP_TOKEN": "present-value", "BUN_INSTALL": str(bun_home), "DISPLAY": ":0"},
             platform="linux",
             mounts="/dev/sda1 / ext4 rw 0 0\n",
         )
@@ -1220,3 +1221,28 @@ def test_a_run_that_does_not_end_in_time_is_left_for_the_next_start(
         " the next start closes it as interrupted"
         for i in (1, 2)
     ]
+
+
+def test_check_browser_display_warns_on_linux_without_a_display() -> None:
+    [result] = check_browser_display(environ={"HOME": "/home/x"}, platform="linux")
+
+    assert result.name == "Visible browser"
+    assert result.status == "warning"
+    assert "DISPLAY or WAYLAND_DISPLAY" in result.detail
+    assert result.fix
+
+
+@pytest.mark.parametrize(
+    ("platform", "environ"),
+    [
+        ("linux", {"DISPLAY": ":0"}),
+        ("linux", {"WAYLAND_DISPLAY": "wayland-0"}),
+        ("win32", {}),
+        ("darwin", {}),
+    ],
+    ids=["x11", "wayland", "windows", "macos"],
+)
+def test_check_browser_display_is_silent_when_a_window_can_show(
+    platform: str, environ: dict[str, str]
+) -> None:
+    assert check_browser_display(environ=environ, platform=platform) == []

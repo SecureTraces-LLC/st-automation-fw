@@ -238,6 +238,33 @@ header :focus-visible { outline-color: #ffffff !important; }
 .sta-list { list-style: disc; padding-left: var(--sta-space-5); }
 .sta-cell-wrap { overflow-wrap: anywhere; }
 .sta-link, .sta-link:visited { color: var(--sta-accent); }
+.sta-waiting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sta-space-3);
+  margin: var(--sta-space-4) var(--sta-space-4) 0;
+  padding: var(--sta-space-4);
+  border: 3px solid #b45309;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: var(--sta-ink);
+}
+.sta-waiting-case {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sta-space-2);
+  padding-top: var(--sta-space-3);
+  border-top: 1px solid #d6a560;
+}
+.sta-waiting-case p { margin: 0; overflow-wrap: anywhere; }
+.sta-waiting-shot {
+  max-width: min(100%, 48rem);
+  max-height: 24rem;
+  object-fit: contain;
+  object-position: left top;
+  border: 1px solid #64748b;
+  background: var(--sta-surface);
+}
 @media (max-width: 40rem) {
   .sta-nav-link { padding-inline: var(--sta-space-1); }
   .sta-tree-children { padding-left: var(--sta-space-1); margin-left: 0; }

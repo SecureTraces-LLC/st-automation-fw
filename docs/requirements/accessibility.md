@@ -63,9 +63,12 @@
   `<label for>`. Each checkbox names its level or case. A variant's checkbox names its case. A partly selected
   level has `aria-checked="mixed"`.
 - **Review run.** Cases and History use this panel. Focus moves to its heading when it opens. Environment
-  uses a native `<select>` and Cases at once uses a number input, each with a `<label for>`. A keyboard user
-  can start a run in the summary and stop it on Run. "Show the browser while cases run" is a checkbox named by its
-  own label, and the line under it says in text what the choice means for a sign-in that needs a person.
+  and Browser use native `<select>` elements and Cases at once uses a number input, each with a `<label for>`. A
+  keyboard user can start a run in the summary and stop it on Run. "Show the browser while cases run" is a
+  checkbox named by its own label, and the notes below are plain text in reading order saying what the visibility
+  and browser mode choices mean. When Sign-in profile is chosen, "Open sign-in browser" is an outline button with
+  a polite `role="status"` status line beside it. Controls disabled by My browser or by an open sign-in browser
+  keep their labels.
 - **Waiting for you.** Every page shows this notice while a case waits for a person. It is a `section` named by its
   "Waiting for you" heading (level 2, before the page's own heading), with a level 3 heading per case. A
   `role="alert"` line announces it when it appears. The blocker and what to do are text, not colour alone; the

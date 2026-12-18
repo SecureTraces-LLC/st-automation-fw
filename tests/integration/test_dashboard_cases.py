@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ from sta_fw.masking import Masker
 from sta_fw.publish import COMPLETE_FILENAME
 from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.runlock import RunLock
+from sta_fw.runner import MY_BROWSER_ONE_AT_A_TIME
 from sta_fw.runs import current_machine, run_files_dir, run_month
 from tests.browser_styles import assert_readable_text
 from tests.integration.test_dashboard import _dashboard_process, _running_dashboard
@@ -787,3 +789,186 @@ def test_closing_the_dashboard_stops_its_run_publishes_it_and_backs_it_up(
     # A run this dashboard did not start is left as it was.
     assert in_backup[elsewhere][0] == "running"
     assert _states(database_path(work))[elsewhere][0] == "running"
+
+
+def test_review_run_browser_modes_suite_default_and_my_browser_controls(
+    page: Page, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    for rel_path, content in _FILES.items():
+        target = project / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    (project / "suites/profile_suite.yaml").write_text(
+        "name: Profile Suite\nbrowser_mode: sign_in_profile\ninclude:\n  - case: INV-2\n",
+        encoding="utf-8",
+    )
+    work = tmp_path / "work"
+    with _running_dashboard(
+        project,
+        tmp_path / "output",
+        work,
+        tmp_path / "server.log",
+        extra_env={_MISSING_SECRET: ""},
+    ) as port:
+        url = f"http://127.0.0.1:{port}"
+        page.goto(f"{url}/cases")
+        expect(page.get_by_role("status")).to_contain_text("cases loaded", timeout=_LOAD_TIMEOUT_MS)
+
+        page.get_by_role("checkbox", name="Send invoice (INV-2)").click()
+        page.get_by_role("button", name="Run selected").click()
+        expect(page.get_by_role("heading", name="Review run")).to_be_visible()
+
+        browser_select = page.get_by_label("Browser", exact=True)
+        limit_input = page.get_by_label("Cases at once", exact=False)
+        show_box = page.get_by_role("checkbox", name="Show the browser while cases run")
+
+        expect(browser_select).to_have_value("clean")
+        expect(limit_input).to_have_value("2")
+        expect(limit_input).to_be_enabled()
+        expect(show_box).to_be_checked()
+        expect(show_box).to_be_enabled()
+
+        limit_input.fill("3")
+        limit_input.dispatch_event("change")
+        show_box.click()
+        expect(show_box).not_to_be_checked()
+        expect(page.get_by_role("button", name="Start run")).to_be_enabled()
+
+        browser_select.select_option("my_browser")
+
+        expect(page.get_by_text(MY_BROWSER_ONE_AT_A_TIME)).to_be_visible()
+        expect(
+            page.get_by_text(
+                "Cases run in your own Edge or Chrome. Traces and screenshots of failed cases can "
+                "hold your own sessions."
+            )
+        ).to_be_visible()
+        expect(limit_input).to_have_value("1")
+        expect(limit_input).to_be_disabled()
+        expect(show_box).to_be_checked()
+        expect(show_box).to_be_disabled()
+        assert_accessible(page)
+
+        browser_select.select_option("clean")
+
+        expect(limit_input).to_have_value("3")
+        expect(limit_input).to_be_enabled()
+        expect(show_box).not_to_be_checked()
+        expect(show_box).to_be_enabled()
+        expect(page.get_by_text(MY_BROWSER_ONE_AT_A_TIME)).to_have_count(0)
+        assert_accessible(page)
+
+        browser_select.select_option("my_browser")
+        expect(page.get_by_role("button", name="Start run")).to_be_enabled()
+        page.get_by_role("button", name="Start run").click()
+        expect(page).to_have_url(re.compile(r"/run/[^/]+$"), timeout=_LOAD_TIMEOUT_MS)
+        run_id = _run_id_from_url(page)
+        expect(page.get_by_role("status")).to_contain_text(
+            "The run passed.", timeout=_RUN_TIMEOUT_MS
+        )
+        with contextlib.closing(connect_readonly(database_path(work))) as conn:
+            row = conn.execute(
+                "SELECT browser_mode, parallel_limit, browser_visible FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        assert row["browser_mode"] == "my_browser"
+        assert row["parallel_limit"] == 1
+        assert row["browser_visible"] == 1
+
+        page.goto(f"{url}/cases")
+        expect(page.get_by_role("status")).to_contain_text("cases loaded", timeout=_LOAD_TIMEOUT_MS)
+        page.get_by_role("button", name="Run suite Profile Suite").click()
+        expect(page.get_by_role("heading", name="Review run")).to_be_visible()
+        expect(page.get_by_label("Browser", exact=True)).to_have_value("sign_in_profile")
+        expect(
+            page.get_by_text(
+                "Cases start with the sessions of the sign-in profile. Open the sign-in browser "
+                "to sign in once; close it before you start the run."
+            )
+        ).to_be_visible()
+        expect(page.get_by_role("button", name="Open sign-in browser")).to_be_visible()
+        assert_accessible(page)
+
+
+def test_open_sign_in_browser_disables_controls_until_closed(page: Page, tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    for rel_path, content in _FILES.items():
+        target = project / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    (project / "environments/qa.yaml").write_text(
+        "apps:\n  shop:\n    ui_url: http://127.0.0.1:9\n    api_url: http://127.0.0.1:9\n",
+        encoding="utf-8",
+    )
+    done_flag = tmp_path / "sign-in-done.flag"
+    recorded_launch = tmp_path / "launch.json"
+    starter_script = tmp_path / "fake_sign_in_starter.py"
+    starter_script.write_text(
+        "import json, pathlib, subprocess, sys\n\n"
+        "_CHILD = (\n"
+        "    'import pathlib, sys, time\\n'\n"
+        "    'flag = pathlib.Path(sys.argv[1])\\n'\n"
+        "    'deadline = time.monotonic() + 15\\n'\n"
+        "    'while not flag.exists() and time.monotonic() < deadline:\\n'\n"
+        "    '    time.sleep(0.05)\\n'\n"
+        ")\n\n"
+        "def start(command, env):\n"
+        f"    pathlib.Path({str(recorded_launch)!r}).write_text(\n"
+        "        json.dumps({'command': list(command), 'env_keys': sorted(env)}),\n"
+        "        encoding='utf-8',\n"
+        "    )\n"
+        f"    return subprocess.Popen([sys.executable, '-c', _CHILD, {str(done_flag)!r}])\n",
+        encoding="utf-8",
+    )
+    work = tmp_path / "work"
+    try:
+        with _running_dashboard(
+            project,
+            tmp_path / "output",
+            work,
+            tmp_path / "server.log",
+            extra_env={_MISSING_SECRET: ""},
+            sign_in_browser_script=starter_script,
+        ) as port:
+            page.goto(f"http://127.0.0.1:{port}/cases")
+            expect(page.get_by_role("status")).to_contain_text(
+                "cases loaded", timeout=_LOAD_TIMEOUT_MS
+            )
+            page.get_by_role("checkbox", name="Send invoice (INV-2)").click()
+            page.get_by_role("button", name="Run selected").click()
+            expect(page.get_by_role("heading", name="Review run")).to_be_visible()
+
+            page.get_by_label("Browser", exact=True).select_option("sign_in_profile")
+            open_button = page.get_by_role("button", name="Open sign-in browser")
+            start_button = page.get_by_role("button", name="Start run")
+            expect(open_button).to_be_enabled()
+            expect(start_button).to_be_enabled()
+
+            open_button.click()
+
+            expect(open_button).to_be_disabled()
+            expect(start_button).to_be_disabled()
+            expect(
+                page.get_by_text("The sign-in browser is open. Sign in to each app, then close it.")
+            ).to_be_visible()
+            assert_accessible(page)
+
+            done_flag.touch()
+
+            expect(
+                page.get_by_text("The sign-in browser is closed. You can start the run.")
+            ).to_be_visible(timeout=_LOAD_TIMEOUT_MS)
+            expect(open_button).to_be_enabled()
+            expect(start_button).to_be_enabled()
+            assert_accessible(page)
+
+        launch_data = json.loads(recorded_launch.read_text(encoding="utf-8"))
+        command = launch_data["command"]
+        assert command[1:3] == ["-m", "sta_fw.sign_in_browser"]
+        assert "--root" in command
+        assert str(work.resolve()) in command
+        assert "--url" in command
+        assert "http://127.0.0.1:9" in command
+    finally:
+        done_flag.touch()

@@ -32,6 +32,7 @@ from sta_fw.masking import Masker
 from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.run_progress import EndNotes, end_notes, read_run_snapshot
 from sta_fw.runlock import RunLock
+from sta_fw.runner import RunStartError
 from sta_fw.runs import run_files_dir
 from tests.event_loop import run_on_own_thread
 
@@ -77,6 +78,33 @@ def test_registry_finds_runs_and_the_newest_going_one() -> None:
     assert registry.current_run_id() == second.run_id
     second.stop()
     assert registry.current_run_id() is None
+
+
+def test_close_if_idle_refuses_new_starts_until_reopened() -> None:
+    registry = RunRegistry()
+
+    assert registry.close_if_idle()
+    with pytest.raises(RunStartError, match="closing"):
+        registry.start(_FakeRun, _RUN)
+    registry.reopen()
+    assert registry.start(_FakeRun, _RUN).run_id == _RUN
+
+
+def test_close_if_idle_does_not_take_over_a_close_already_under_way() -> None:
+    registry = RunRegistry()
+    registry.close()
+
+    assert registry.closing
+    assert not registry.close_if_idle()
+
+
+def test_close_if_idle_leaves_starts_allowed_while_a_run_is_going() -> None:
+    registry = RunRegistry()
+    run = registry.start(_FakeRun, _RUN)
+
+    assert not registry.close_if_idle()
+    run.going = False
+    assert registry.close_if_idle()
 
 
 def test_registry_keeps_the_notes_of_a_run_whose_end_or_backup_went_wrong() -> None:

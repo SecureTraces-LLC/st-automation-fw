@@ -30,6 +30,19 @@ window closes the dashboard.
 On the **Setup** page, every check should read **OK**. If a tool is missing, choose its **Fix** button. If a check
 fails for another reason, its "What to do" column says how to fix it; choose **Check again** afterwards.
 
+## Open another project
+
+If you have more than one test project, you can switch without finding the other project's launcher.
+
+1. Choose **Switch project** at the top of the dashboard. It lists the folders next to this project; test
+   projects come first and say "(test project)".
+2. Choose a folder to look inside it, or **Up one folder** to go back. You can also paste a path into
+   **Folder path** and choose **Show folders**.
+3. Choose the project, check its name and folder, then choose **Open project**.
+
+This dashboard closes. The launcher window gets the other project ready and opens its dashboard in a new tab. You
+can close the old tab. Wait for a run to end, or stop it, before you switch.
+
 ## Run tests
 
 1. Open **Cases**.

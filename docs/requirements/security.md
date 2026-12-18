@@ -79,6 +79,17 @@ Refused HTTP responses carry `Content-Security-Policy: frame-ancestors 'none'` a
 prevent framing. On allowed HTTP responses, the guard adds either header if it is absent.
 The dashboard shows data as escaped text and keeps secret values off the page.
 
+## Switch project
+
+Switch project lists folder names on this computer to the dashboard page, which the request guard limits to
+the same user's browser. Listing a folder reads no file contents. Choosing a test project reads only its
+`automation.yaml` with the safe YAML loader. No project code runs until the person confirms a project whose
+name and path the page shows; the launcher then starts that project's own launcher, as a double-click would.
+
+The switch file is new for each dashboard. On Linux and macOS `mktemp` creates it readable only by the user.
+On Windows it lives in the user's own `%TEMP%`. The launcher starts the next launcher only when the line names a
+folder that holds one. Runs never see `STA_FW_SWITCH_FILE`, because the child environment drops `STA_FW_*`.
+
 ## Setup tools
 
 Setup starts `uv`, Git, the file manager and installers without standard input. Each inherits the collector's

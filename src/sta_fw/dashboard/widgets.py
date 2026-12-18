@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Protocol
@@ -129,6 +130,28 @@ def labelled_number(
         )
     _emit_value(number, on_change, event="input" if update_on_input else "change")
     return number
+
+
+def labelled_text(label: str, *, value: str, on_change: Callable[[str], None]) -> ui.element:
+    with ui.element("div").classes("sta-field"):
+        label_element = TextTag("label", label)
+        text_input = ui.element("input").classes("sta-control sta-mono")
+        label_element.props["for"] = text_input.html_id
+        text_input.props.update(
+            {"type": "text", "value": value, "spellcheck": "false", "autocomplete": "off"}
+        )
+    _emit_value(text_input, on_change, event="input")
+    return text_input
+
+
+def set_input_value(element: ui.element, value: str) -> None:
+    """Sets a native input's value, also when a person typed text the server never saw."""
+    element.props["value"] = value
+    if not element.is_deleted:
+        element.client.run_javascript(
+            f"const input = document.getElementById({json.dumps(element.html_id)});"
+            f" if (input) input.value = {json.dumps(value)};"
+        )
 
 
 def labelled_date(label: str, *, value: str, on_change: Callable[[str], None]) -> ui.element:

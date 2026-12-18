@@ -105,6 +105,25 @@ class RunRegistry:
             self._prune_finished()
             return list(self._runs.values())
 
+    def close_if_idle(self) -> bool:
+        """Refuses new starts when no run is going or starting and the dashboard is not already
+        closing; False changes nothing."""
+        with self._lock:
+            self._prune_finished()
+            if self._closing or self._runs or self._pending:
+                return False
+            self._closing = True
+            return True
+
+    def reopen(self) -> None:
+        with self._lock:
+            self._closing = False
+
+    @property
+    def closing(self) -> bool:
+        with self._lock:
+            return self._closing
+
     def close(self) -> list[LiveRun]:
         with self._lock:
             self._closing = True

@@ -56,6 +56,7 @@
 | Run | If the focused Stop button disappears when a run ends, focus moves to the Run heading. |
 | Insights | When paging is needed (over 50 rows), a polite status line between Previous and Next announces the row range. |
 | History | The status line announces run ranges. The pager appears when there are more than 20 runs. |
+| Switch project | Busy buttons use `aria-disabled` so focus stays. Opening a folder from the list moves focus to the Folders heading. Choosing a project moves focus to its confirmation heading; Cancel returns it to Folder path. |
 
 - **Cases.** Use expansion buttons with `aria-expanded` and separate selection checkboxes. NiceGUI's tickable
   tree lacks checkbox roles and only its first node is reachable with Tab. Each native `<select>` uses a

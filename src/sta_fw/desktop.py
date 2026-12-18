@@ -67,6 +67,24 @@ def desktop_environment(source: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+# Where Playwright looks for Edge, Chrome and its own browsers; folder names only.
+BROWSER_LOCATION_VARS = (
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "HOMEDRIVE",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "XDG_CONFIG_HOME",
+)
+
+
+def browser_environment(source: Mapping[str, str]) -> dict[str, str]:
+    """`desktop_environment` plus what Playwright needs to find an installed browser."""
+    env = desktop_environment(source)
+    env.update({name: source[name] for name in BROWSER_LOCATION_VARS if name in source})
+    return env
+
+
 def can_show_browser(
     environ: Mapping[str, str] = os.environ, *, platform: str = sys.platform
 ) -> bool:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from sta_fw import sign_in_browser
 from sta_fw.browser_modes import (
@@ -24,8 +25,9 @@ class _FakePage:
 
 
 class _FakeContext:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, open_for: int = 0) -> None:
         self._root = root
+        self._open_for = open_for
         self.pages = [_FakePage()]
         self.closed = False
         self.lock_held_while_open: bool | None = None
@@ -36,15 +38,18 @@ class _FakeContext:
         self.pages.append(page)
         return page
 
-    def storage_state(self, *, indexed_db: bool = False) -> dict[str, object]:
-        assert indexed_db is True
+    def cookies(self) -> list[dict[str, object]]:
         self.snapshots += 1
-        return {"cookies": [], "origins": []}
+        return [{"name": "session", "value": str(self.snapshots)}]
 
     def wait_for_event(self, event: str, *, timeout: float) -> None:
         assert (event, timeout) == ("close", SNAPSHOT_EVERY_MS)
         with profile_lock(self._root) as free:
             self.lock_held_while_open = not free
+        if self._open_for > 0:
+            # The window is still open when the wait ends.
+            self._open_for -= 1
+            raise PlaywrightTimeoutError("Timeout 2000ms exceeded")
 
     def close(self) -> None:
         self.closed = True
@@ -134,3 +139,19 @@ def test_run_opens_a_tab_per_url_and_holds_the_lock_until_the_window_closes(
     assert context.closed is True
     with profile_lock(tmp_path) as free:
         assert free is True
+
+
+def test_run_keeps_copying_the_cookies_after_a_copy_could_not_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _FakeContext(tmp_path, open_for=2)
+    monkeypatch.setattr(sign_in_browser, "sync_playwright", lambda: _FakePlaywright(context))
+    snapshot = profile_folder(tmp_path) / PROFILE_SNAPSHOT_FILENAME
+    # A folder where the copy goes: every write fails.
+    snapshot.mkdir(parents=True)
+
+    assert run(tmp_path, ["https://a.test/"], None) == EXIT_CLOSED
+
+    assert context.snapshots == 3
+    assert snapshot.is_dir()
+    assert context.closed is True

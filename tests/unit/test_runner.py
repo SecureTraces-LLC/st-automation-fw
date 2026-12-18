@@ -16,6 +16,7 @@ from nicegui import ui
 
 from sta_fw import runner
 from sta_fw.backup import BackupError
+from sta_fw.browser_modes import MY_BROWSER_ONE_AT_A_TIME, PROFILE_STATE_FILENAME
 from sta_fw.config import BrowserMode, EnvironmentConfig, Project, ProjectSettings
 from sta_fw.dashboard import app as dashboard_app
 from sta_fw.dashboard.app import _recover_abandoned_runs_on_start
@@ -28,7 +29,6 @@ from sta_fw.processes import ProcessTree
 from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.runlock import RunLock
 from sta_fw.runner import (
-    MY_BROWSER_ONE_AT_A_TIME,
     RunningRun,
     RunRequest,
     RunStartError,
@@ -881,6 +881,7 @@ class _ExitedTree:
 class _UnwritableEndRecorder:
     run_id = _HELD_RUN_ID
     db_path = Path("history.sqlite")
+    files_dir = Path("no-such-run-files")
     end_recorded = False
 
     def read_run_state(self) -> tuple[str, str | None]:
@@ -1057,6 +1058,44 @@ def test_a_run_the_starter_finalises_keeps_its_backup_note_in_the_history(
     expected = "Backup failed: Disk full near ****" if fails else None
     assert run.backup_note == expected
     assert _backup_note(work, _HELD_RUN_ID) == expected
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "link"])
+def test_finalise_removes_the_sign_in_profile_copy_but_never_through_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    # A Stop ends pytest before its own cleanup could remove the copy.
+    work = tmp_path / "work"
+    _seed_running_run(work, _HELD_RUN_ID)
+    monkeypatch.setattr(runner, "publish_run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner, "save_run_backup", lambda *_args, **_kwargs: None)
+    files_dir = run_files_dir(work, _HELD_RUN_ID)
+    files_dir.mkdir(parents=True, exist_ok=True)
+    copy = files_dir / PROFILE_STATE_FILENAME
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"cookies": []}', encoding="utf-8")
+    if linked:
+        copy.symlink_to(outside)
+    else:
+        copy.write_text('{"cookies": [], "origins": []}', encoding="utf-8")
+    run = RunningRun(
+        _HELD_RUN_ID,
+        cast(ProcessTree, _ExitedTree()),
+        RunRecorder(database_path(work), _HELD_RUN_ID, files_dir, Masker([])),
+        Masker([]),
+        folders=Folders(tmp_path / "output", tmp_path / "output" / "Demo", work),
+        project=_project(_write_project(tmp_path / "project")),
+        environment="qa",
+        environ={},
+        on_finished=lambda: None,
+    )
+
+    run._begin()
+    run.wait(timeout=30.0)
+
+    assert copy.is_symlink() is linked
+    assert copy.exists() is linked
+    assert outside.read_text(encoding="utf-8") == '{"cookies": []}'
 
 
 @pytest.mark.parametrize(

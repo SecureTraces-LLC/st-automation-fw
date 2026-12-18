@@ -18,7 +18,13 @@ from typing import Protocol
 from sta_fw import __version__
 from sta_fw.apps import SUPPORTED_BROWSERS
 from sta_fw.backup import ensure_project_database, save_run_backup
-from sta_fw.browser_modes import BROWSER_MODES
+from sta_fw.browser_modes import (
+    BROWSER_MODES,
+    PROFILE_STATE_FILENAME,
+    mode_parallel_limit,
+    mode_shows_browser,
+    runs_one_shown_case,
+)
 from sta_fw.catalogue import (
     CatalogueError,
     OutputTail,
@@ -37,7 +43,7 @@ from sta_fw.config import (
 )
 from sta_fw.database import HISTORY_ERROR, DatabaseError, database_path
 from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
-from sta_fw.files import PathOutsideBaseError
+from sta_fw.files import PathOutsideBaseError, unlinked_file
 from sta_fw.folders import Folders, folder_problems, resolve_folders, work_folder_message
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import (
@@ -65,9 +71,6 @@ from sta_fw.selection import (
 
 OUTPUT_TAIL_BYTES = 65_536
 SELECTION_FILENAME = "selection.json"
-MY_BROWSER_ONE_AT_A_TIME = (
-    "My browser runs one case at a time: the cases share your own browser and its sign-ins"
-)
 
 _POLL_INTERVAL_S = 0.1
 _READER_JOIN_TIMEOUT_S = 5.0
@@ -227,7 +230,7 @@ def pytest_command(
     browser_mode: BrowserMode = "clean",
 ) -> list[str]:
     """The run's pytest command; `boundary` comes from `project_boundary_args`."""
-    headed = show_browser or browser_mode == "my_browser"
+    headed = mode_shows_browser(browser_mode, show_browser)
     cmd = [
         str(python),
         "-m",
@@ -248,7 +251,7 @@ def pytest_command(
         # Also at a limit of 1: a case that ends its worker (the time limit's last resort) then
         # costs that worker only, and xdist's replacement carries on with the run.
         "-n",
-        str(1 if browser_mode == "my_browser" else parallel_limit),
+        str(mode_parallel_limit(browser_mode, parallel_limit)),
         "--dist",
         "loadgroup",
     ]
@@ -283,9 +286,7 @@ def _checked_parallel_limit(request: RunRequest, project: Project) -> int:
         low, high = parallel_limit_bounds()
         if isinstance(limit, bool) or not isinstance(limit, int) or not low <= limit <= high:
             raise RunStartError(f"Parallel limit must be between {low} and {high}")
-    if effective_browser_mode(request, project) == "my_browser":
-        return 1
-    return limit
+    return mode_parallel_limit(effective_browser_mode(request, project), limit)
 
 
 def shown_browser(
@@ -296,7 +297,7 @@ def shown_browser(
     platform: str = sys.platform,
 ) -> tuple[bool, str | None]:
     """Whether the run shows its browser, and why not when it was asked to but cannot."""
-    if effective_browser_mode(request, project) == "my_browser":
+    if runs_one_shown_case(effective_browser_mode(request, project)):
         return True, None
     wanted = project.settings.show_browser if request.show_browser is None else request.show_browser
     if wanted and not can_show_browser(environ, platform=platform):
@@ -507,6 +508,10 @@ class RunningRun:
             # On Windows the second call retries the same job.
             if stopped and not (leftovers_ended and (tree_ended or sys.platform == "win32")):
                 self.end_note = "Some processes of this run could not be stopped"
+        # A Stop ends pytest before its own cleanup: the copy of the sign-in profile's sessions
+        # must not stay in the run folder.
+        with contextlib.suppress(OSError):
+            unlinked_file(self.files_dir, Path(PROFILE_STATE_FILENAME)).unlink(missing_ok=True)
         self._reader.join(_READER_JOIN_TIMEOUT_S)
         if not self._reader.is_alive():
             # A process that outlived pytest may still hold the pipe; closing it under the

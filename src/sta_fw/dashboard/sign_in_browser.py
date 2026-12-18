@@ -12,14 +12,15 @@ from pathlib import Path
 from typing import Protocol
 
 from sta_fw.browser_modes import (
+    app_ui_urls,
+    prepare_session_root,
+    profile_busy_message,
     profile_channel,
-    profile_in_use_message,
     profile_lock,
-    session_root,
 )
 from sta_fw.config import ConfigError, Project
 from sta_fw.dashboard.sources import work_folder_problem
-from sta_fw.desktop import desktop_environment
+from sta_fw.desktop import browser_environment
 from sta_fw.folders import resolve_folders
 from sta_fw.sign_in_browser import EXIT_CLOSED, EXIT_IN_USE
 
@@ -45,13 +46,8 @@ def exit_message(exit_code: int) -> str:
     if exit_code == EXIT_CLOSED:
         return CLOSED_MESSAGE
     if exit_code == EXIT_IN_USE:
-        return profile_in_use_message()
+        return profile_busy_message()
     return FAILED_MESSAGE
-
-
-def environment_ui_urls(project: Project, env_name: str) -> list[str]:
-    environment = project.environments[env_name]
-    return [app.ui_url for app in environment.apps.values() if app.ui_url is not None]
 
 
 def sign_in_browser_command(
@@ -72,21 +68,19 @@ def sign_in_browser_command(
 def build_launch(
     project: Project,
     env_name: str,
-    work_folder: Path,
+    root: Path,
     *,
     environ: Mapping[str, str] = os.environ,
     python: str | Path = sys.executable,
     platform: str = sys.platform,
 ) -> tuple[list[str], dict[str, str]]:
-    root = session_root(project.root, work_folder, project.settings.session_folder)
-    urls = environment_ui_urls(project, env_name)
     command = sign_in_browser_command(
         root,
-        urls,
+        app_ui_urls(project, env_name),
         python=python,
         channel=profile_channel(platform),
     )
-    return command, desktop_environment(environ)
+    return command, browser_environment(environ)
 
 
 def resolve_session_root(project: Project, environ: Mapping[str, str] = os.environ) -> Path:
@@ -95,7 +89,7 @@ def resolve_session_root(project: Project, environ: Mapping[str, str] = os.envir
         problem = work_folder_problem(folders, project.root, environ)
         if problem is not None:
             raise ConfigError(problem)
-    return session_root(project.root, folders.work, project.settings.session_folder)
+    return prepare_session_root(project.root, folders.work, project.settings.session_folder)
 
 
 def profile_is_free(project: Project, environ: Mapping[str, str] = os.environ) -> bool:
@@ -172,12 +166,8 @@ def launch_sign_in_browser(
     if current.running:
         return current
     try:
-        folders = resolve_folders(project, environ=environ)
-        if project.settings.session_folder == "work":
-            problem = work_folder_problem(folders, project.root, environ)
-            if problem is not None:
-                return SignInBrowserState(running=False, message=FAILED_MESSAGE)
-        command, env = build_launch(project, env_name, folders.work, environ=environ)
+        root = resolve_session_root(project, environ)
+        command, env = build_launch(project, env_name, root, environ=environ)
     except ConfigError, OSError:
         return SignInBrowserState(running=False, message=FAILED_MESSAGE)
     target.start(command, env)

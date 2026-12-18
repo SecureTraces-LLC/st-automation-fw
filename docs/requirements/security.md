@@ -222,7 +222,8 @@ session ends, so it is a secret.
 Delete `sign-ins/` in the session folder to sign every app out, for example after the test user's password
 changes. With `session_folder: project`, the sessions sit in the project's git-ignored `.sessions/` folder:
 copying, zipping or syncing the project folder copies them too, and Setup warns when that folder is in OneDrive
-or on a network share.
+or on a network share. The framework writes `.sessions/.gitignore` (`*`) before anything else, so `git add -A`
+never picks them up.
 Trace files can hold the same cookies; see [Traces and screenshots](#traces-and-screenshots).
 
 ## Sign-in profile
@@ -232,11 +233,12 @@ app a person signed into, so it is a secret like a saved sign-in, and more: it c
 autofill data if the person lets the browser keep them.
 
 - It lives in the session folder, never the output folder, and is never published, reported or backed up.
-- `sta-fw-sessions.json` inside the profile folder holds the open sign-in browser's sessions, including session
-  cookies the browser itself drops on close. It is written atomically, readable by the current user only on
-  POSIX, and deleted with the profile folder.
-- A run copies its storage state into the run's local files folder (mode `0600` on POSIX) and deletes the copy
-  when the run ends. A run that is killed can leave the copy behind in that run's folder.
+- `sta-fw-cookies.json` inside the profile folder holds the open sign-in browser's cookies, including session
+  cookies the browser itself drops on close. It is written atomically, never through a link leading out of the
+  session folder, readable by the current user only on POSIX, and deleted with the profile folder.
+- A run copies its storage state into the run's local files folder (mode `0600` on POSIX, never through a link
+  leading out of that folder) and deletes the copy when the run ends, also after a Stop. Only a run whose
+  starting process is itself killed can leave the copy behind in that run's folder.
 - Delete `browser-profile/` in the session folder to sign every app out of it.
 
 ## My browser
@@ -247,7 +249,9 @@ autofill data if the person lets the browser keep them.
   each connection. The browser's remote-debugging port is not used: while it is open, any program on the
   computer can drive the browser, with all of the person's sessions, without asking.
 - The run controls only the tabs it opens, in its own tab group, and any tab the person picks when approving
-  the connection.
+  the connection. It closes only the tabs its cases opened.
+- It never starts the browser. A browser started by the run would be one of the run's processes, and the run's
+  end would end it with all of the person's tabs.
 - Traces and screenshots of a failed case record those tabs, including cookies and tokens of the person's own
   sessions on the sites the case visited. They stay in the local work folder like all traces. Review run warns
   about this when My browser is chosen. Use `traces: all` only when needed.

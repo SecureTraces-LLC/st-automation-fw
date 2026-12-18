@@ -43,7 +43,9 @@ def _keep_snapshots(context: BrowserContext, root: Path) -> None:
     last: bytes | None = None
     while True:
         try:
-            last = profile_snapshot(context, root, previous=last)
+            with contextlib.suppress(OSError):
+                # A copy that cannot be written now (a full disk) is tried again next time.
+                last = profile_snapshot(context, root, previous=last)
             context.wait_for_event("close", timeout=SNAPSHOT_EVERY_MS)
             return
         except PlaywrightTimeoutError:

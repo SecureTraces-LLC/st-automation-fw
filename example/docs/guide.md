@@ -320,8 +320,9 @@ My browser:
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
    in the Edge or Chrome profile you want to use. Set `my_browser: chrome` for Chrome, and `my_browser_profile`
    when it is not the default profile.
-2. Keep the browser open, start the run, and approve the connection when the extension asks.
-3. The run's tabs open in a tab group named after the project and close when the run ends. Traces and
+2. Open the browser yourself (a run never starts it), start the run, and approve the connection when the
+   extension asks.
+3. The run's tabs open in a tab group named after the project and close when their case ends. Traces and
    screenshots of failed cases record your own browser, so they can hold your own sessions.
 
 `session_folder: project` keeps the sessions in a git-ignored `.sessions/` folder in the project, so they survive

@@ -20,7 +20,12 @@ from sta_fw.apps import (
     opened_pages,
 )
 from sta_fw.blockers import WEBAUTHN_WATCH_SCRIPT
-from sta_fw.browser_modes import EXTENSION_INSTALL_URL, extension_headers
+from sta_fw.browser_modes import (
+    EXTENSION_INSTALL_URL,
+    PROFILE_STATE_FILENAME,
+    extension_headers,
+    my_browser_not_open,
+)
 from sta_fw.config import AppEnvironment
 from sta_fw.saved_sign_ins import SavedSignIns
 
@@ -40,6 +45,8 @@ class _Tracing:
 
     def start(self, *, screenshots: bool, snapshots: bool, sources: bool) -> None:
         del screenshots, snapshots, sources
+        if self.started > self.stopped:
+            raise PlaywrightError("Tracing.start: Tracing has been already started")
         self.started += 1
 
     def stop(self, *, path: Path | None = None) -> None:
@@ -53,6 +60,7 @@ class _Page:
         self._opener = opener
         self.closed = False
         self.visited: list[str] = []
+        self.timeout: float | None = None
 
     @property
     def context(self) -> _Context:
@@ -70,6 +78,9 @@ class _Page:
 
     def goto(self, url: str) -> None:
         self.visited.append(url)
+
+    def set_default_timeout(self, timeout: float) -> None:
+        self.timeout = timeout
 
 
 class _Context:
@@ -166,9 +177,18 @@ def _my_browser(
     *,
     error: Exception | None = None,
     profile: str = "Profile 1",
+    is_open: list[bool] | None = None,
 ) -> tuple[MyBrowserProvider, _Playwright]:
+    """`is_open` holds whether the person's browser runs; a test may change it."""
     pw = _Playwright(browser, error)
+    state = [True] if is_open is None else is_open
+
+    def _is_open(channel: str) -> bool:
+        assert channel == "msedge"
+        return state[0]
+
     monkeypatch.setattr("sta_fw.apps.sync_playwright", lambda: pw)
+    monkeypatch.setattr("sta_fw.apps.my_browser_is_open", _is_open)
     return MyBrowserProvider("msedge", profile, _RUN_LABEL), pw
 
 
@@ -182,10 +202,10 @@ class _CleanProvider(BrowserProvider):
 
 
 class _ProfileProvider(ProfileBrowserProvider):
-    def __init__(self, browser: _Browser, state_file: Path) -> None:
+    def __init__(self, browser: _Browser, files_dir: Path) -> None:
         super().__init__()
         self._fake = browser
-        self.state_file = state_file
+        self.files_dir = files_dir
 
     def get_browser(self) -> Browser:
         return cast(Browser, self._fake)
@@ -208,10 +228,13 @@ class _Item:
         self.stash[_ACTIVE_APPS_KEY] = apps
 
 
-def _state_file(tmp_path: Path, content: str | None = None) -> Path:
-    path = tmp_path / "sign-in-profile.json"
-    path.write_text(json.dumps(_STATE) if content is None else content, encoding="utf-8")
-    return path
+def _files_dir(tmp_path: Path, content: str | None = None) -> Path:
+    """A run's files folder holding the copy of the profile's sessions."""
+    files_dir = tmp_path / "run"
+    files_dir.mkdir()
+    state = json.dumps(_STATE) if content is None else content
+    (files_dir / PROFILE_STATE_FILENAME).write_text(state, encoding="utf-8")
+    return files_dir
 
 
 def _app(provider: BrowserProvider | MyBrowserProvider, *, timeout_ms: int = 4_000) -> _ShopApp:
@@ -235,9 +258,7 @@ def test_profile_start_state_refuses_a_missing_or_unusable_file(
     tmp_path: Path, content: str | None
 ) -> None:
     provider = ProfileBrowserProvider()
-    provider.state_file = (
-        tmp_path / "missing.json" if content is None else _state_file(tmp_path, content)
-    )
+    provider.files_dir = tmp_path if content is None else _files_dir(tmp_path, content)
 
     with pytest.raises(AppConfigError, match="sessions could not be read"):
         provider.start_state()
@@ -245,14 +266,27 @@ def test_profile_start_state_refuses_a_missing_or_unusable_file(
 
 def test_profile_start_state_reads_the_file_once(tmp_path: Path) -> None:
     provider = ProfileBrowserProvider()
-    provider.state_file = _state_file(tmp_path)
+    provider.files_dir = _files_dir(tmp_path)
 
     first = provider.start_state()
-    provider.state_file.unlink()
+    (provider.files_dir / PROFILE_STATE_FILENAME).unlink()
     second = provider.start_state()
 
     assert first == _STATE
     assert second is first
+
+
+def test_profile_start_state_never_reads_through_a_link(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(_STATE), encoding="utf-8")
+    files_dir = tmp_path / "run"
+    files_dir.mkdir()
+    (files_dir / PROFILE_STATE_FILENAME).symlink_to(outside)
+    provider = ProfileBrowserProvider()
+    provider.files_dir = files_dir
+
+    with pytest.raises(AppConfigError, match="sessions could not be read"):
+        provider.start_state()
 
 
 def test_case_contexts_start_from_the_profile_sessions_only_in_sign_in_profile_mode(
@@ -261,7 +295,7 @@ def test_case_contexts_start_from_the_profile_sessions_only_in_sign_in_profile_m
     clean_browser = _Browser()
     profile_browser = _Browser()
     clean = _app(_CleanProvider(clean_browser))
-    profile = _app(_ProfileProvider(profile_browser, _state_file(tmp_path)))
+    profile = _app(_ProfileProvider(profile_browser, _files_dir(tmp_path)))
 
     _ = clean.page
     _ = profile.page
@@ -296,6 +330,26 @@ def test_my_browser_connects_through_the_extension_once(monkeypatch: pytest.Monk
     assert context.init_scripts == [WEBAUTHN_WATCH_SCRIPT]
     assert provider.visible is True
     assert provider.start_state() is None
+
+
+def test_my_browser_refuses_until_the_persons_browser_is_open_then_connects_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    is_open = [False]
+    browser = _Browser([_Context()])
+    provider, pw = _my_browser(monkeypatch, browser, is_open=is_open)
+
+    for _ in range(2):
+        with pytest.raises(AppConfigError) as refused:
+            provider.get_browser()
+        assert str(refused.value) == my_browser_not_open("msedge")
+    assert pw.starts == 0
+
+    is_open[0] = True
+    assert provider.get_browser() is cast(Browser, browser)
+    is_open[0] = False
+    assert provider.get_browser() is cast(Browser, browser)
+    assert len(pw.chromium.connects) == 1
 
 
 def test_my_browser_failed_connect_is_reported_once_and_not_retried(
@@ -379,7 +433,8 @@ def test_my_browser_app_opens_a_tab_in_the_persons_context_and_closes_only_its_o
 
     assert browser.new_context_calls == []
     assert context.init_scripts == [WEBAUTHN_WATCH_SCRIPT]
-    assert context.timeout == 4_000
+    assert page.timeout == 4_000
+    assert context.timeout is None
     assert context.tracing.started == 1
     assert opened_pages(cast(pytest.Item, _Item([app]))) == [
         ("shop", cast(Page, page)),
@@ -394,6 +449,32 @@ def test_my_browser_app_opens_a_tab_in_the_persons_context_and_closes_only_its_o
     assert context.closed is False
     assert context.tracing.stopped == 1
     assert opened_pages(cast(pytest.Item, _Item([app]))) == []
+
+
+class _AdminApp(App):
+    pass
+
+
+def test_my_browser_apps_of_one_case_each_keep_their_own_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _Context()
+    provider, _pw = _my_browser(monkeypatch, _Browser([context]))
+    shop = _app(provider, timeout_ms=4_000)
+    admin = _AdminApp("admin", "qa", AppEnvironment(ui_url=_URL, timeout_ms=9_000), provider)
+
+    shop_page = cast(_Page, shop.page)
+    admin_page = cast(_Page, admin.page)
+
+    assert (shop_page.timeout, admin_page.timeout) == (4_000, 9_000)
+    assert context.timeout is None
+    assert context.tracing.started == 1
+    App._release(admin)
+    App._release(shop)
+    assert shop_page.closed is True
+    assert admin_page.closed is True
+    assert context.tracing.stopped == 1
+    assert context.closed is False
 
 
 def test_my_browser_app_never_saves_the_persons_sessions(
@@ -423,7 +504,7 @@ def test_use_saved_sign_in_only_opens_the_address_and_checks_the_locator(
     provider: BrowserProvider | MyBrowserProvider = (
         _my_browser(monkeypatch, browser)[0]
         if mode == "my_browser"
-        else _ProfileProvider(browser, _state_file(tmp_path))
+        else _ProfileProvider(browser, _files_dir(tmp_path))
     )
     app = _app(provider)
     store = SavedSignIns(tmp_path / "work", "qa")

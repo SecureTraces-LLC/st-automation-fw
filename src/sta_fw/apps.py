@@ -32,13 +32,18 @@ from sta_fw.blockers import WEBAUTHN_WATCH_SCRIPT, name_blocker, read_page_facts
 from sta_fw.browser_modes import (
     BROWSER_MODES,
     MY_BROWSER_CONNECT_TIMEOUT,
+    MY_BROWSER_ONE_AT_A_TIME,
     PROFILE_STATE_FILENAME,
     BrowserModeError,
+    app_ui_urls,
     export_profile_state,
     extension_headers,
     extension_url,
     my_browser_connect_failed,
+    my_browser_is_open,
+    my_browser_not_open,
     profile_channel,
+    read_storage_state,
     session_root,
 )
 from sta_fw.config import (
@@ -50,11 +55,11 @@ from sta_fw.config import (
     resolve_inside,
 )
 from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
-from sta_fw.files import FileReadError, read_bytes_bounded, write_inside
+from sta_fw.files import write_inside
 from sta_fw.handover import POLL_MS, CaseLink, wait_for_person
 from sta_fw.records import case_record
 from sta_fw.runs import RUN_KEY
-from sta_fw.saved_sign_ins import MAX_SAVED_SIGN_IN_BYTES, SAVED_SIGN_INS_KEY, SavedSignIns
+from sta_fw.saved_sign_ins import SAVED_SIGN_INS_KEY, SavedSignIns
 from sta_fw.secrets import Secret, secret_name_for_message
 from sta_fw.secrets import secret as read_secret
 from sta_fw.steps import item_case_and_variant, trace_filename
@@ -165,25 +170,18 @@ class ProfileBrowserProvider(BrowserProvider):
 
     def __init__(self, browser_name: str = "chromium", *, headed: bool = False) -> None:
         super().__init__(browser_name, headed=headed)
-        self.state_file: Path | None = None
+        # The run's files folder, which holds the copy of the profile's sessions.
+        self.files_dir: Path | None = None
         self._state: StorageState | None = None
 
     def start_state(self) -> StorageState | None:
         if self._state is None:
-            path = self.state_file
-            if path is None:
+            if self.files_dir is None:
                 raise AppConfigError("The sign-in profile's sessions were not copied for this run")
-            try:
-                loaded: object = json.loads(
-                    read_bytes_bounded(path, max_bytes=MAX_SAVED_SIGN_IN_BYTES)
-                )
-            except (OSError, FileReadError, ValueError) as exc:
-                raise AppConfigError(
-                    f"The sign-in profile's sessions could not be read: {exc}"
-                ) from None
-            if not isinstance(loaded, dict):
+            loaded = read_storage_state(self.files_dir, Path(PROFILE_STATE_FILENAME))
+            if loaded is None:
                 raise AppConfigError("The sign-in profile's sessions could not be read")
-            self._state = cast(StorageState, loaded)
+            self._state = loaded
         return self._state
 
 
@@ -218,6 +216,9 @@ class MyBrowserProvider:
             # One failed connect is enough; later cases do not each wait for it again.
             raise AppConfigError(self._failure)
         if self._browser is None:
+            if not my_browser_is_open(self._channel):
+                # Not cached: the person can open it and the next case connects.
+                raise AppConfigError(my_browser_not_open(self._channel))
             pw = sync_playwright().start()
             try:
                 browser = pw.chromium.connect_over_cdp(
@@ -336,13 +337,16 @@ class App:
             tracing_started = False
             page: Page | None = None
             try:
-                context.set_default_timeout(self._config.timeout_ms)
                 if not shared:
+                    # Shared, the context's default would be the last app's for every app.
+                    context.set_default_timeout(self._config.timeout_ms)
                     context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
                 if traces:
                     context.tracing.start(screenshots=True, snapshots=True, sources=False)
                     tracing_started = True
                 page = context.new_page()
+                if shared:
+                    page.set_default_timeout(self._config.timeout_ms)
             except BaseException:
                 try:
                     if tracing_started:
@@ -406,13 +410,7 @@ class App:
         With the Sign-in profile or My browser, the browser already holds the sessions: this
         opens `url` and returns whether `signed_in` shows, without saving or forgetting anything."""
         if self._browser_provider.mode != "clean":
-            page = self.page
-            page.goto(self.address(url))
-            try:
-                signed_in.wait_for(state="visible", timeout=within.total_seconds() * 1000)
-            except PlaywrightError:
-                return False
-            return True
+            return self._shows_signed_in(signed_in, url, within)
         store = self._saved_sign_ins
         raw = None if store is None else store.read(self._name, self._config.ui_url)
         if store is None or raw is None:
@@ -426,12 +424,17 @@ class App:
             store.forget(self._name, self._config.ui_url)
             return False
         page.context.set_storage_state(state)  # type: ignore[arg-type]
-        page.goto(self.address(url))
+        if self._shows_signed_in(signed_in, url, within):
+            return True
+        store.forget(self._name, self._config.ui_url)
+        page.context.set_storage_state({"cookies": [], "origins": []})
+        return False
+
+    def _shows_signed_in(self, signed_in: Locator, url: str, within: timedelta) -> bool:
+        self.page.goto(self.address(url))
         try:
             signed_in.wait_for(state="visible", timeout=within.total_seconds() * 1000)
         except PlaywrightError:
-            store.forget(self._name, self._config.ui_url)
-            page.context.set_storage_state({"cookies": [], "origins": []})
             return False
         return True
 
@@ -849,6 +852,9 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
     if mode == "my_browser":
         if browser_name != "chromium":
             raise pytest.UsageError("My browser needs --browser chromium (Edge or Chrome)")
+        workers: object = config.getoption("numprocesses", default=None)
+        if workers not in (None, 0, 1):
+            raise pytest.UsageError(f"{MY_BROWSER_ONE_AT_A_TIME}; use -n 1 or leave out -n")
         provider: AnyBrowserProvider = MyBrowserProvider(
             project.settings.my_browser,
             project.settings.my_browser_profile,
@@ -908,19 +914,26 @@ def prepare_browser_mode(
     provider = config.stash.get(BROWSER_PROVIDER_KEY, None)
     if not isinstance(provider, ProfileBrowserProvider):
         return
-    target = files_dir / PROFILE_STATE_FILENAME
-    provider.state_file = target
+    provider.files_dir = files_dir
     if getattr(config, "workerinput", None) is not None:
         return
     root = session_root(project.root, work, project.settings.session_folder)
-    urls = [
-        app.ui_url for app in project.environments[env_name].apps.values() if app.ui_url is not None
-    ]
     pw = sync_playwright().start()
     try:
-        export_profile_state(pw, root, urls, channel=profile_channel(), target=target)
+        target = export_profile_state(
+            pw,
+            root,
+            app_ui_urls(project, env_name),
+            channel=profile_channel(),
+            files_dir=files_dir,
+        )
     except BrowserModeError as exc:
         raise pytest.UsageError(str(exc)) from None
+    except OSError as exc:
+        raise pytest.UsageError(
+            "The sign-in profile's sessions could not be copied for this run "
+            f"({type(exc).__name__})"
+        ) from None
     finally:
         with contextlib.suppress(PlaywrightError):
             pw.stop()

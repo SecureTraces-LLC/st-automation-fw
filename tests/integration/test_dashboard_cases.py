@@ -16,13 +16,13 @@ from playwright.sync_api import Page, expect
 
 from sta_fw.a11y import assert_accessible
 from sta_fw.backup import BACKUPS_DIRNAME, save_run_backup
+from sta_fw.browser_modes import MY_BROWSER_ONE_AT_A_TIME
 from sta_fw.database import connect_readonly, database_path, ensure_database
 from sta_fw.folders import Folders, safe_folder_name
 from sta_fw.masking import Masker
 from sta_fw.publish import COMPLETE_FILENAME
 from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.runlock import RunLock
-from sta_fw.runner import MY_BROWSER_ONE_AT_A_TIME
 from sta_fw.runs import current_machine, run_files_dir, run_month
 from tests.browser_styles import assert_readable_text
 from tests.integration.test_dashboard import _dashboard_process, _running_dashboard

@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import cast, get_args
@@ -22,8 +23,14 @@ from urllib.parse import quote, urlsplit
 from playwright.sync_api import BrowserContext, Playwright
 from playwright.sync_api import Error as PlaywrightError
 
-from sta_fw.config import BrowserMode, MyBrowserChannel, SessionFolder
-from sta_fw.files import FileReadError, read_bytes_bounded, write_bytes_atomic
+from sta_fw.config import BrowserMode, MyBrowserChannel, Project, SessionFolder
+from sta_fw.files import (
+    FileReadError,
+    read_bytes_bounded,
+    unlinked_file,
+    write_bytes_atomic,
+    write_inside,
+)
 from sta_fw.runlock import try_file_lock
 
 BROWSER_MODES: tuple[BrowserMode, ...] = get_args(BrowserMode.__value__)
@@ -33,7 +40,8 @@ MODE_LABELS: dict[BrowserMode, str] = {
     "my_browser": "My browser",
 }
 
-# Inside the project folder; the template and example .gitignore list it.
+# Inside the project folder. It ignores itself in git, since a project made from an older
+# template has no .gitignore line for it.
 PROJECT_SESSIONS_DIRNAME = ".sessions"
 PROFILE_DIRNAME = "browser-profile"
 # Held by whatever has the profile open: the sign-in browser, or a run copying its sessions.
@@ -42,10 +50,14 @@ PROFILE_LOCK_FILENAME = "browser-profile.lock"
 # Written in the run's files folder at run start, removed at run end.
 PROFILE_STATE_FILENAME = "sign-in-profile.json"
 # Inside the profile folder, so deleting the folder signs out of this copy too. The browser drops
-# session cookies (no Expires or Max-Age) when it closes; the sign-in browser keeps them here.
-PROFILE_SNAPSHOT_FILENAME = "sta-fw-sessions.json"
+# session cookies (no Expires or Max-Age) when it closes; the sign-in browser keeps its cookies
+# here. Local storage and IndexedDB stay in the profile itself.
+PROFILE_SNAPSHOT_FILENAME = "sta-fw-cookies.json"
 _MAX_STATE_BYTES = 20_000_000
 
+MY_BROWSER_ONE_AT_A_TIME = (
+    "My browser runs one case at a time: the cases share your own browser and its sign-ins"
+)
 # Long enough for a person to approve the connection in their browser.
 MY_BROWSER_CONNECT_TIMEOUT = timedelta(minutes=2)
 EXTENSION_INSTALL_URL = (
@@ -60,11 +72,41 @@ class BrowserModeError(Exception):
     pass
 
 
+def runs_one_shown_case(mode: BrowserMode) -> bool:
+    """My browser runs one case at a time, since its cases share one browser context, and always
+    shows, since it is the person's own open browser."""
+    return mode == "my_browser"
+
+
+def mode_parallel_limit(mode: BrowserMode, limit: int) -> int:
+    return 1 if runs_one_shown_case(mode) else limit
+
+
+def mode_shows_browser(mode: BrowserMode, wanted: bool) -> bool:
+    return True if runs_one_shown_case(mode) else wanted
+
+
 def session_root(project_root: Path, work: Path, session_folder: SessionFolder) -> Path:
     """The folder that holds saved sign-ins and the sign-in profile."""
     if session_folder == "project":
         return project_root / PROJECT_SESSIONS_DIRNAME
     return work
+
+
+def prepare_session_root(project_root: Path, work: Path, session_folder: SessionFolder) -> Path:
+    """`session_root`, with a project-folder one set to be ignored by git before anything is
+    written into it."""
+    root = session_root(project_root, work, session_folder)
+    if session_folder == "project":
+        ignore = root / ".gitignore"
+        if not ignore.is_file():
+            write_inside(ignore, project_root, lambda path: write_bytes_atomic(path, b"*\n"))
+    return root
+
+
+def app_ui_urls(project: Project, environment: str) -> list[str]:
+    """The UI address of each app in the environment that has one."""
+    return [app.ui_url for app in project.environments[environment].apps.values() if app.ui_url]
 
 
 def profile_folder(root: Path) -> Path:
@@ -86,16 +128,20 @@ def extension_url(channel: MyBrowserChannel, profile: str) -> str:
 
 
 def extension_headers(run_label: str) -> dict[str, str]:
+    # Tabs are not closed on disconnect: the extension would also close a tab the person picked
+    # on its connect page. Each case closes the tabs it opened instead.
     return {
         "x-playwright-extension-client-name": _EXTENSION_CLIENT_NAME,
         "x-playwright-extension-tab-group-title": run_label,
-        # The run's tabs close when it ends; the person's own tabs are never touched.
-        "x-playwright-extension-close-tabs-on-disconnect": "true",
     }
 
 
+def _browser_name(channel: MyBrowserChannel) -> str:
+    return "Edge" if channel == "msedge" else "Chrome"
+
+
 def my_browser_connect_failed(channel: MyBrowserChannel, profile: str, detail: str) -> str:
-    browser = "Edge" if channel == "msedge" else "Chrome"
+    browser = _browser_name(channel)
     return (
         f"Could not connect to your {browser} (profile {profile!r}): {detail}. Install the "
         f"Playwright Extension in that profile from {EXTENSION_INSTALL_URL}, keep {browser} "
@@ -103,8 +149,66 @@ def my_browser_connect_failed(channel: MyBrowserChannel, profile: str, detail: s
     )
 
 
+def my_browser_not_open(channel: MyBrowserChannel) -> str:
+    browser = _browser_name(channel)
+    return f"Open {browser} first: My browser uses the {browser} you already have open"
+
+
+def _user_data_folder(
+    channel: MyBrowserChannel, platform: str, environ: Mapping[str, str], home: Path
+) -> Path:
+    # The folders Playwright uses for an extension connection (utils/chromiumChannels.ts).
+    if platform == "win32":
+        local = environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
+        parts = ("Microsoft", "Edge") if channel == "msedge" else ("Google", "Chrome")
+        return Path(local, *parts, "User Data")
+    if platform == "darwin":
+        name = "Microsoft Edge" if channel == "msedge" else "Google/Chrome"
+        return home / "Library" / "Application Support" / name
+    override = environ.get("CHROME_USER_DATA_DIR")
+    if override:
+        return Path(override)
+    config = environ.get("CHROME_CONFIG_HOME") or environ.get("XDG_CONFIG_HOME")
+    base = Path(config) if config else home / ".config"
+    return base / ("microsoft-edge" if channel == "msedge" else "google-chrome")
+
+
+def my_browser_is_open(
+    channel: MyBrowserChannel,
+    *,
+    platform: str = sys.platform,
+    environ: Mapping[str, str] = os.environ,
+    home: Path | None = None,
+) -> bool:
+    """Whether the person's browser is running, by its profile lock, as Playwright checks it.
+
+    A browser that Playwright had to start would be a child of the run, and the run's end would
+    end it with every tab the person opened meanwhile."""
+    folder = _user_data_folder(channel, platform, environ, Path.home() if home is None else home)
+    if platform == "win32":
+        # The running browser holds `lockfile` open for itself alone.
+        try:
+            with (folder / "lockfile").open("r+b"):
+                return False
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    try:
+        target = os.readlink(folder / "SingletonLock")
+        pid = int(target.rsplit("-", 1)[-1])
+        os.kill(pid, 0)
+    except OSError, ValueError:
+        return False
+    return True
+
+
 def profile_in_use_message() -> str:
     return "The sign-in browser is open; close it before starting a run with the Sign-in profile"
+
+
+def profile_busy_message() -> str:
+    return "The sign-in profile is in use by a run or another sign-in browser"
 
 
 def _origin(url: str) -> str | None:
@@ -114,26 +218,33 @@ def _origin(url: str) -> str | None:
     return f"{parts.scheme}://{parts.netloc}/"
 
 
+def read_storage_state(base: Path, relative: Path) -> dict[str, object] | None:
+    """A storage state file below `base`, never through a link, at most 20 MB; None when there
+    is none that can be read."""
+    try:
+        loaded: object = json.loads(
+            read_bytes_bounded(unlinked_file(base, relative), max_bytes=_MAX_STATE_BYTES)
+        )
+    except OSError, FileReadError, ValueError:
+        return None
+    return cast(dict[str, object], loaded) if isinstance(loaded, dict) else None
+
+
+def _write_state(base: Path, relative: Path, data: bytes) -> None:
+    write_inside(base / relative, base, lambda path: write_bytes_atomic(path, data))
+
+
 def profile_snapshot(
     context: BrowserContext, root: Path, *, previous: bytes | None = None
 ) -> bytes:
-    """Writes the open sign-in browser's sessions into the profile folder when they changed."""
-    data = json.dumps(context.storage_state(indexed_db=True)).encode("utf-8")
+    """Writes the open sign-in browser's cookies into the profile folder when they changed.
+
+    Only cookies: reading local storage would open a tab for every origin without one, in front
+    of the person while they sign in."""
+    data = json.dumps({"cookies": context.cookies()}).encode("utf-8")
     if data != previous:
-        write_bytes_atomic(profile_folder(root) / PROFILE_SNAPSHOT_FILENAME, data)
+        _write_state(root, Path(PROFILE_DIRNAME, PROFILE_SNAPSHOT_FILENAME), data)
     return data
-
-
-def _read_snapshot(root: Path) -> dict[str, object]:
-    try:
-        loaded: object = json.loads(
-            read_bytes_bounded(
-                profile_folder(root) / PROFILE_SNAPSHOT_FILENAME, max_bytes=_MAX_STATE_BYTES
-            )
-        )
-    except OSError, FileReadError, ValueError:
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
 
 
 def _items(state: dict[str, object], key: str) -> list[dict[str, object]]:
@@ -144,8 +255,8 @@ def _items(state: dict[str, object], key: str) -> list[dict[str, object]]:
 def merge_states(
     fresh: dict[str, object], snapshot: dict[str, object], *, now: float | None = None
 ) -> dict[str, object]:
-    """The profile's current storage, plus what only the sign-in browser's snapshot still has:
-    session cookies the browser dropped on close, and storage of origins with none now."""
+    """The profile's current storage, plus the cookies only the sign-in browser's snapshot still
+    has (session cookies the browser dropped on close), unless they expired."""
     moment = time.time() if now is None else now
     cookies = _items(fresh, "cookies")
     known = {(c.get("name"), c.get("domain"), c.get("path")) for c in cookies}
@@ -154,15 +265,7 @@ def merge_states(
         alive = not isinstance(expires, int | float) or expires < 0 or expires > moment
         if alive and (cookie.get("name"), cookie.get("domain"), cookie.get("path")) not in known:
             cookies.append(cookie)
-    origins = {o.get("origin"): o for o in _items(snapshot, "origins")}
-    for origin in _items(fresh, "origins"):
-        if (
-            origin.get("localStorage")
-            or origin.get("indexedDB")
-            or origin.get("origin") not in origins
-        ):
-            origins[origin.get("origin")] = origin
-    return {"cookies": cookies, "origins": list(origins.values())}
+    return {"cookies": cookies, "origins": _items(fresh, "origins")}
 
 
 def export_profile_state(
@@ -171,9 +274,9 @@ def export_profile_state(
     urls: Iterable[str],
     *,
     channel: str | None,
-    target: Path,
-) -> None:
-    """Copies the sign-in profile's sessions for the given apps into `target`.
+    files_dir: Path,
+) -> Path:
+    """Copies the sign-in profile's sessions for the given apps into the run's files folder.
 
     Each app's address is opened once, because a browser hands over an origin's local storage
     and IndexedDB only for origins it has a page for."""
@@ -209,5 +312,7 @@ def export_profile_state(
         finally:
             with contextlib.suppress(PlaywrightError):
                 context.close()
-        state = merge_states(cast(dict[str, object], fresh), _read_snapshot(root))
-    write_bytes_atomic(target, json.dumps(state).encode("utf-8"))
+        snapshot = read_storage_state(root, Path(PROFILE_DIRNAME, PROFILE_SNAPSHOT_FILENAME))
+        state = merge_states(cast(dict[str, object], fresh), snapshot or {})
+    _write_state(files_dir, Path(PROFILE_STATE_FILENAME), json.dumps(state).encode("utf-8"))
+    return files_dir / PROFILE_STATE_FILENAME

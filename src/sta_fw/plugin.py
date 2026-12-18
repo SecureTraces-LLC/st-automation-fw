@@ -10,7 +10,7 @@ import pytest
 
 from sta_fw import __version__
 from sta_fw.apps import BROWSER_NOTE_KEY, add_app_options, configure_apps, prepare_browser_mode
-from sta_fw.browser_modes import BROWSER_MODES, session_root
+from sta_fw.browser_modes import BROWSER_MODES, prepare_session_root
 from sta_fw.case_timeout import configure_case_timeout
 from sta_fw.catalogue import write_catalogue
 from sta_fw.config import READ_ONLY_TAG, ConfigError, Project, load_project, production_refusals
@@ -203,7 +203,12 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[_SECRET_VALUES_KEY] = values
     config.stash[MASKER_KEY] = masker
     run = configure_run(config, folders.work, current_machine())
-    sessions = session_root(project.root, folders.work, project.settings.session_folder)
+    try:
+        sessions = prepare_session_root(project.root, folders.work, project.settings.session_folder)
+    except OSError as exc:
+        raise pytest.UsageError(
+            f"The session folder could not be prepared ({type(exc).__name__})"
+        ) from None
     configure_saved_sign_ins(config, sessions, env_name)
     prepare_browser_mode(config, project, env_name, folders.work, run.files_dir)
     configure_steps(config, project)

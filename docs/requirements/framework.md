@@ -311,7 +311,10 @@ hold live sessions; see [Sign-in sessions](security.md#saved-sign-ins).
 | `session_folder` | Folder | Survives | Lost when |
 |---|---|---|---|
 | `work` (default) | The work folder | Replacing the project folder | The work folder is deleted, or on another computer |
-| `project` | `.sessions/` in the project folder, git-ignored by the template | Resetting the work folder | The project folder is replaced without its `.sessions/` folder |
+| `project` | `.sessions/` in the project folder | Resetting the work folder | The project folder is replaced without its `.sessions/` folder |
+
+Before writing into `.sessions/`, the framework creates `.sessions/.gitignore` containing `*`, so git ignores
+the folder also in projects made before the template listed it.
 
 Setup warns when `session_folder` is `project` and the project folder is in OneDrive or on a network share,
 because the sessions would be copied there with it.
@@ -323,17 +326,19 @@ because the sessions would be copied there with it.
 - **Open sign-in browser** on the dashboard opens it visibly with a tab per app of the chosen environment. The
   person signs into each app and closes the window. The profile keeps the sessions for later runs.
 - A browser drops session cookies (cookies without an expiry) when it closes, and many apps sign in with them.
-  So while it is open, the sign-in browser copies its storage state every 2 s into `sta-fw-sessions.json` in the
-  profile folder, writing only when it changed.
+  So while it is open, the sign-in browser copies its cookies every 2 s into `sta-fw-cookies.json` in the
+  profile folder, writing only when they changed. Local storage and IndexedDB stay in the profile itself; reading
+  them would open a tab for every app without one, in front of the person while they sign in.
 - At run start, the run's first process opens the profile hidden, opens each app's `ui_url` once, so the app's
   local storage and IndexedDB are included, and copies the profile's storage state into the run's files folder.
-  Cookies and origin storage the profile no longer has are added from `sta-fw-sessions.json`, except cookies
-  that have expired; what the profile has now wins.
+  Cookies the profile no longer has are added from `sta-fw-cookies.json`, except cookies that have expired;
+  what the profile has now wins.
   Every case context starts from that copy, so cases stay apart from each other and from the profile. The copy is
-  deleted when the run ends.
+  deleted when the run ends, also after a Stop.
 - `browser-profile.lock` next to the profile is held while the sign-in browser is open and while a run copies
   the profile. A run refuses to start with "The sign-in browser is open; close it before starting a run with the
-  Sign-in profile". A run with no profile yet refuses with "No sign-in profile yet; open the sign-in browser on
+  Sign-in profile". **Open sign-in browser** while a run copies the profile says "The sign-in profile is in use
+  by a run or another sign-in browser". A run with no profile yet refuses with "No sign-in profile yet; open the sign-in browser on
   the dashboard and sign in first".
 - An expired session behaves as a signed-out browser: the app signs in, and a step that needs a person is
   [handed to one](#sign-ins-that-need-a-person). `use_saved_sign_in` only opens `url` and checks `signed_in`;
@@ -345,10 +350,15 @@ because the sessions would be copied there with it.
   [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
   must be installed in that profile, and the person approves the connection in the browser. The connect waits up
   to 2 minutes for that.
-- The run's tabs open in a tab group titled "Automation: <project name>" and close when the run ends. The
-  person's own tabs and the browser stay open.
+- The browser must already be open. A run never starts it: a browser started by the run would end with the run,
+  with every tab the person opened meanwhile. A case that finds it closed fails with "Open Edge first: My browser
+  uses the Edge you already have open"; the next case tries again.
+- The run's tabs open in a tab group titled "Automation: <project name>". The person's own tabs, including a tab
+  they pick when approving the connection, and the browser stay open when the run ends.
 - Cases share the person's browser context, and with it their sessions, so the run uses one worker whatever the
-  parallel limit, and the browser is always shown. Review run says why.
+  parallel limit, and the browser is always shown. Review run says why. pytest refuses `-n` above 1 with this
+  mode.
+- Each app sets its `timeout_ms` on its own pages, not on the shared context.
 - A case closes only its own tabs when it ends: the tabs opened during the case that have no opener, or whose
   opener is one of its tabs. A popup from one of the person's tabs stays. The case never closes, saves or
   replaces the context, and saved sign-ins are not used.

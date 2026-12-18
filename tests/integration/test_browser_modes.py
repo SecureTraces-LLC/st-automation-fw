@@ -13,6 +13,7 @@ from playwright.sync_api import Browser, BrowserContext, Page
 from sta_fw import App
 from sta_fw.apps import _ACTIVE_APPS_KEY, MyBrowserProvider, opened_pages
 from sta_fw.browser_modes import (
+    MY_BROWSER_ONE_AT_A_TIME,
     PROFILE_STATE_FILENAME,
     profile_folder,
     profile_lock,
@@ -126,6 +127,18 @@ def test_my_browser_run_refuses_a_browser_other_than_chromium(
 
 
 # The App in a shared context: a real Chromium stands in for the person's browser.
+
+
+def test_my_browser_run_refuses_more_than_one_worker(
+    pytester: pytest.Pytester, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with run_sign_in_site() as site:
+        _make_project(pytester, tmp_path, monkeypatch, site)
+        result = pytester.runpytest_subprocess("--browser-mode", "my_browser", "-n", "2")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([f"*{MY_BROWSER_ONE_AT_A_TIME}; use -n 1 or leave out -n*"])
+    assert site.form_posts == 0
 
 
 class _PersonsBrowser(MyBrowserProvider):

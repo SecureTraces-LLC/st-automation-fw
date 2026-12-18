@@ -9,7 +9,15 @@ from collections.abc import Callable
 
 from nicegui import background_tasks, run, ui
 
-from sta_fw.browser_modes import BROWSER_MODES, MODE_LABELS, profile_in_use_message
+from sta_fw.browser_modes import (
+    BROWSER_MODES,
+    MODE_LABELS,
+    MY_BROWSER_ONE_AT_A_TIME,
+    mode_parallel_limit,
+    mode_shows_browser,
+    profile_in_use_message,
+    runs_one_shown_case,
+)
 from sta_fw.config import BrowserMode, ConfigError, Project
 from sta_fw.dashboard import sign_in_browser
 from sta_fw.dashboard.catalogue_store import (
@@ -32,7 +40,6 @@ from sta_fw.dashboard.widgets import (
 from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.runner import (
-    MY_BROWSER_ONE_AT_A_TIME,
     RunRequest,
     RunStartError,
     parallel_limit_bounds,
@@ -111,11 +118,11 @@ class RunSummaryPanel:
 
     @property
     def effective_limit_text(self) -> str:
-        return "1" if self.browser_mode == "my_browser" else self.user_limit_text
+        return "1" if runs_one_shown_case(self.browser_mode) else self.user_limit_text
 
     @property
     def effective_show_browser(self) -> bool:
-        return True if self.browser_mode == "my_browser" else self.user_show_browser
+        return mode_shows_browser(self.browser_mode, self.user_show_browser)
 
     def open(self, box: ui.element) -> None:
         box.clear()
@@ -156,9 +163,7 @@ class RunSummaryPanel:
             )
             self.limit_input = labelled_number(
                 f"Cases at once ({low} to {high})",
-                value=1
-                if self.browser_mode == "my_browser"
-                else self.project.settings.parallel_limit,
+                value=mode_parallel_limit(self.browser_mode, self.project.settings.parallel_limit),
                 low=low,
                 high=high,
                 on_change=self.set_limit,
@@ -194,7 +199,7 @@ class RunSummaryPanel:
         return not (self.browser_mode == "sign_in_profile" and self.sign_in_running)
 
     def _sync_mode_controls(self) -> None:
-        is_my_browser = self.browser_mode == "my_browser"
+        is_my_browser = runs_one_shown_case(self.browser_mode)
         set_input_value(self.limit_input, self.effective_limit_text)
         self.limit_input.props.set_bool("disabled", self.starting or is_my_browser)
         self._syncing_controls = True
@@ -293,7 +298,7 @@ class RunSummaryPanel:
                 keys = ", ".join(summary.serial_keys)
                 ui.label(f"These groups run one case at a time: {keys}")
             if (
-                self.browser_mode != "my_browser"
+                not runs_one_shown_case(self.browser_mode)
                 and self.effective_show_browser
                 and not can_show_browser()
             ):
@@ -326,26 +331,25 @@ class RunSummaryPanel:
     def set_browser_mode(self, value: str) -> None:
         if self.starting or self.start_button.is_deleted:
             return
-        match value:
-            case "clean" | "sign_in_profile" | "my_browser" as mode:
-                if mode == self.browser_mode:
-                    return
-                was_my_browser = self.browser_mode == "my_browser"
-                self.browser_mode = mode
-                self._sync_mode_controls()
-                if was_my_browser or mode == "my_browser":
-                    self.check_inputs()
-                elif self.checked_summary is not None:
-                    self.render_details(self.checked_summary)
-                else:
-                    self._sync_sign_in_controls()
+        mode = next((known for known in BROWSER_MODES if known == value), None)
+        if mode is None or mode == self.browser_mode:
+            return
+        limit_changes = runs_one_shown_case(self.browser_mode) or runs_one_shown_case(mode)
+        self.browser_mode = mode
+        self._sync_mode_controls()
+        if limit_changes:
+            self.check_inputs()
+        elif self.checked_summary is not None:
+            self.render_details(self.checked_summary)
+        else:
+            self._sync_sign_in_controls()
 
     def set_show_browser(self, value: bool) -> None:
         if (
             self._syncing_controls
             or self.starting
             or self.start_button.is_deleted
-            or self.browser_mode == "my_browser"
+            or runs_one_shown_case(self.browser_mode)
         ):
             return
         self.user_show_browser = value
@@ -353,7 +357,7 @@ class RunSummaryPanel:
             self.render_details(self.checked_summary)
 
     def set_limit(self, value: str) -> None:
-        if self.starting or self.start_button.is_deleted or self.browser_mode == "my_browser":
+        if self.starting or self.start_button.is_deleted or runs_one_shown_case(self.browser_mode):
             return
         self.user_limit_text = value
         self.check_inputs()
@@ -441,7 +445,7 @@ class RunSummaryPanel:
         self.status.set_text(f"The run did not start. {message}")
 
     def set_inputs_enabled(self, enabled: bool) -> None:
-        is_my_browser = self.browser_mode == "my_browser"
+        is_my_browser = runs_one_shown_case(self.browser_mode)
         self.cancel_button.set_enabled(enabled)
         self.environment_select.props.set_bool("disabled", not enabled)
         self.browser_select.props.set_bool("disabled", not enabled)

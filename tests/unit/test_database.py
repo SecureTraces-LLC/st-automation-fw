@@ -38,11 +38,11 @@ def test_creates_schema_on_empty_folder(tmp_path: Path) -> None:
 
     version = ensure_database(db_path)
 
-    assert version == 6
+    assert version == 1
     assert db_path.is_file()
     conn = connect_database(db_path)
     try:
-        assert read_user_version(conn) == 6
+        assert read_user_version(conn) == 1
         assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == DEFAULT_BUSY_TIMEOUT_MS
         assert DEFAULT_BUSY_TIMEOUT_MS == 10_000
         journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -106,7 +106,7 @@ def test_creates_schema_on_empty_folder(tmp_path: Path) -> None:
 
 def test_ensure_database_is_idempotent(tmp_path: Path) -> None:
     db_path = database_path(tmp_path)
-    assert ensure_database(db_path) == 6
+    assert ensure_database(db_path) == 1
 
     conn = connect_database(db_path)
     try:
@@ -133,62 +133,11 @@ def test_ensure_database_is_idempotent(tmp_path: Path) -> None:
     finally:
         conn.close()
 
-    assert ensure_database(db_path) == 6
+    assert ensure_database(db_path) == 1
     conn = connect_database(db_path)
     try:
         count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
         assert count == 1
-    finally:
-        conn.close()
-
-
-def test_upgrades_from_version_1_to_current_schema(tmp_path: Path) -> None:
-    db_path = database_path(tmp_path)
-    assert ensure_database(db_path, migrations=load_migrations()[:1]) == 1
-
-    conn = connect_database(db_path)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            "INSERT INTO runs ("
-            "run_id, machine, user_name, environment, selection, parallel_limit, "
-            "browser, framework_version, started_at, state"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                "20261216T101500Z_HOST_abc123",
-                "HOST",
-                "qa",
-                "qa",
-                "all",
-                2,
-                "chromium",
-                "0.1.0",
-                "2026-12-16T10:15:00.000000Z",
-                "passed",
-            ),
-        )
-        conn.execute("COMMIT")
-    finally:
-        conn.close()
-
-    upgraded = ensure_database(db_path)
-
-    assert upgraded == 6
-    conn = connect_database(db_path)
-    try:
-        assert read_user_version(conn) == 6
-        row = conn.execute(
-            "SELECT source, publish_state, run_json_sha256, allure_report_reason"
-            " FROM runs WHERE run_id = ?",
-            ("20261216T101500Z_HOST_abc123",),
-        ).fetchone()
-        assert row is not None
-        assert tuple(row) == ("own", "not published", None, None)
-        tables = {
-            r[0]
-            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
-        assert "published_run_issues" in tables
     finally:
         conn.close()
 
@@ -381,44 +330,6 @@ def test_new_database_is_claimed_and_opens_again_for_the_same_name(tmp_path: Pat
     assert database_owner(db_path) == "Acme QA"
 
 
-def test_schema_four_database_keeps_its_history_and_is_claimed_once(tmp_path: Path) -> None:
-    db_path = database_path(tmp_path)
-    ensure_database(db_path, migrations=load_migrations()[:4])
-    _insert_passed_run(db_path, "20261216T101500Z_HOST_old001")
-    assert database_owner(db_path) is None
-
-    assert ensure_database(db_path, project_name="Acme QA") == 6
-
-    assert database_owner(db_path) == "Acme QA"
-    conn = connect_database(db_path)
-    try:
-        assert [row[0] for row in conn.execute("SELECT run_id FROM runs")] == [
-            "20261216T101500Z_HOST_old001"
-        ]
-    finally:
-        conn.close()
-    with pytest.raises(DatabaseOwnerError):
-        ensure_database(db_path, project_name="Acme-QA")
-
-
-def test_schema_five_database_keeps_its_history_and_gains_an_empty_backup_note(
-    tmp_path: Path,
-) -> None:
-    db_path = database_path(tmp_path)
-    ensure_database(db_path, migrations=load_migrations()[:5], project_name="Acme QA")
-    _insert_passed_run(db_path, "20261216T101500Z_HOST_old001")
-
-    assert ensure_database(db_path, project_name="Acme QA") == 6
-
-    conn = connect_database(db_path)
-    try:
-        rows = conn.execute("SELECT run_id, state, backup_note FROM runs").fetchall()
-        assert [tuple(row) for row in rows] == [("20261216T101500Z_HOST_old001", "passed", None)]
-    finally:
-        conn.close()
-    assert database_owner(db_path) == "Acme QA"
-
-
 def test_database_without_a_project_name_is_claimed_by_the_first_name(tmp_path: Path) -> None:
     db_path = database_path(tmp_path)
     ensure_database(db_path)
@@ -457,7 +368,7 @@ def test_other_project_name_is_refused_before_a_pending_migration(tmp_path: Path
     db_path = database_path(tmp_path)
     ensure_database(db_path, project_name="Acme QA")
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
-    later = Migration(version=7, name="0007_later.sql", sql="CREATE TABLE later (id INT);")
+    later = Migration(version=2, name="0002_later.sql", sql="CREATE TABLE later (id INT);")
 
     with pytest.raises(DatabaseOwnerError):
         ensure_database(db_path, migrations=[*load_migrations(), later], project_name="Acme-QA")

@@ -62,7 +62,13 @@ CREATE TABLE runs (
     error_count INTEGER NOT NULL DEFAULT 0,
     skipped_count INTEGER NOT NULL DEFAULT 0,
     stopped_count INTEGER NOT NULL DEFAULT 0,
-    not_run_count INTEGER NOT NULL DEFAULT 0
+    not_run_count INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'own',
+    publish_state TEXT NOT NULL DEFAULT 'not published',
+    run_json_sha256 TEXT,
+    allure_report_reason TEXT,
+    publish_reason TEXT,
+    backup_note TEXT
 );
 
 CREATE INDEX idx_runs_started_at ON runs (started_at);
@@ -138,4 +144,17 @@ CREATE TABLE steps (
     error_message TEXT,
     screenshots TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (run_id, case_id, variant_id, step_order)
+);
+
+CREATE TABLE published_run_issues (
+    month TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (month, run_id)
+);
+
+CREATE TABLE project_owner (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL
 );

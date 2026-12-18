@@ -398,10 +398,10 @@ and published run files. The framework has no PostgreSQL import. See
 Historical results keep the hierarchy, titles, tags, references and apps from their own run. They still show under
 that hierarchy if a case moves, is retagged, is removed or never existed in the importing checkout.
 
-- `project_owner` (schema 0005) records the exact name. The first project to open a database without an owner claims
+- `project_owner` records the exact name. The first project to open a database without an owner claims
   it. SQLite's `application_id` header holds a hash of the recorded owner name so backups of owned history
   carry it.
-- `runs.backup_note` (schema 0006) holds a masked "Backup failed: ..." or "Backup skipped: ..." note. It is NULL
+- `runs.backup_note` holds a masked "Backup failed: ..." or "Backup skipped: ..." note. It is NULL
   when the backup succeeds or is not attempted. Publishing and importing omit it.
 - Cases without variants use `''` as the variant ID. Timestamps use UTC ISO 8601. Undecodable characters in stored
   text use `\udcXX` escapes. See [Masking stored text](security.md#masking-stored-text) for masking coverage.
@@ -625,7 +625,7 @@ writes no Allure files.
 - The framework removes the Google Tag Manager loader and adds a Content Security Policy that blocks network
   requests from the report's code. It stages the single file as `allure/index.html` and lists it in the manifest.
 - A missing tool, a failed or timed-out build, a missing `index.html` or an outside script, stylesheet or image
-  causes publication without Allure. `runs.allure_report_reason` (schema 0003) and `run.json` carry the reason.
+  causes publication without Allure. `runs.allure_report_reason` and `run.json` carry the reason.
 
 ## Clean up
 
@@ -845,7 +845,7 @@ HTTP client to keep cookies from passing between apps or environments.
 - `run` uses the same restore, recording and publishing as the dashboard. It runs without starting the dashboard.
   Chromium runs headless by default. The CLI prints one line per finished variant and a summary with the publish
   state.
-  If publication fails, it gives the reason from `runs.publish_reason` (schema 0004).
+  If publication fails, it gives the reason from `runs.publish_reason`.
   It also prints the starter's end note and backup note if present, using the history's backup note as a fallback.
 - An unknown environment name is never echoed. If the output stream closes during a run, the CLI requests a stop
   and waits for finalisation before exiting.

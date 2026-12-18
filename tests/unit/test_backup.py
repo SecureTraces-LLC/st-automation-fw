@@ -53,7 +53,6 @@ from sta_fw.database import (
     ensure_database,
     load_migrations,
     project_application_id,
-    read_user_version,
     write_transaction,
 )
 from sta_fw.folders import FolderProblem, Folders
@@ -94,15 +93,12 @@ def _make_backup_file(
     run_id: str,
     *,
     mtime: float,
-    schema_version: int | None = None,
     project_name: str | None = None,
 ) -> Path:
     src_work = tmp_path / f"src_{run_id}"
     src_work.mkdir(parents=True, exist_ok=True)
     db_path = database_path(src_work)
-    ensure_database(
-        db_path, migrations=load_migrations()[:schema_version], project_name=project_name
-    )
+    ensure_database(db_path, project_name=project_name)
     _insert_run(db_path, run_id)
     written = write_backup(
         db_path,
@@ -394,35 +390,6 @@ def test_restore_skips_damaged_newer_version_and_empty_and_uses_next(tmp_path: P
         ),
     )
     assert _run_ids(database_path(work)) == ["run-good-1"]
-    assert not list(work.glob("restore-*.tmp*"))
-
-
-def test_restore_migrates_older_user_version(tmp_path: Path) -> None:
-    backups = tmp_path / "backups"
-    work = tmp_path / "work"
-    _make_backup_file(
-        tmp_path, backups, "alice_OLD.sqlite", "run-v1-keep", mtime=1_000.0, schema_version=1
-    )
-    result = restore_backup(work, backups, user="alice", machine="RESET-PC")
-
-    assert result == RestoreResult(restored_from="alice_OLD.sqlite", skipped=())
-    restored_db = database_path(work)
-    conn = connect_readonly(restored_db)
-    try:
-        assert read_user_version(conn) == 6
-        row = conn.execute(
-            "SELECT run_id, source, publish_state, run_json_sha256 FROM runs WHERE run_id = ?",
-            ("run-v1-keep",),
-        ).fetchone()
-        assert row is not None
-        assert tuple(row) == ("run-v1-keep", "own", "not published", None)
-        tables = {
-            r[0]
-            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
-        assert "published_run_issues" in tables
-    finally:
-        conn.close()
     assert not list(work.glob("restore-*.tmp*"))
 
 
@@ -1603,11 +1570,11 @@ def test_restore_filters_another_projects_backup_by_its_header(tmp_path: Path) -
     assert _run_ids(database_path(work)) == ["run-mine"]
 
 
-def test_history_from_schema_four_is_backed_up_with_the_project_id(tmp_path: Path) -> None:
+def test_history_without_an_owner_is_backed_up_with_the_project_id(tmp_path: Path) -> None:
     work = tmp_path / "work"
     backups = tmp_path / "backups"
     db_path = database_path(work)
-    ensure_database(db_path, migrations=load_migrations()[:4])
+    ensure_database(db_path)
     _insert_run(db_path, "20261216T101500Z_HOST_old001")
 
     ensure_database(db_path, project_name="Acme QA")

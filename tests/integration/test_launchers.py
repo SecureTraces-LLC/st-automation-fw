@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -752,3 +754,270 @@ def test_windows_launcher_installs_uv_with_the_official_installer(tmp_path: Path
         "chromium probe",
         "run --locked sta-fw dashboard",
     ]
+
+
+_POSIX_SWITCHING_UV = """
+printf '%s %s\\n' "${PWD##*/}" "$*" >> "$UV_CALLS"
+case "$*" in
+    'run --locked python -c '*) exit 0 ;;
+    'run --locked sta-fw dashboard')
+        if [ "$PWD" = "$FIRST_PROJECT" ]; then
+            if [ -n "$SWITCH_TO" ]; then
+                printf '%s\\n' "$SWITCH_TO" > "$STA_FW_SWITCH_FILE"
+            fi
+            exit "$FIRST_EXIT"
+        fi
+        if [ -n "${STA_FW_SWITCH_FILE-}" ] && [ ! -e "$STA_FW_SWITCH_FILE" ]; then
+            exit 98
+        fi
+        exit 0
+        ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX sh")
+@pytest.mark.parametrize(
+    ("case", "exit_code", "second_runs"),
+    [("switch", 0, True), ("no-switch", 5, False), ("no-launcher", 5, False)],
+)
+def test_posix_launcher_hands_over_to_the_chosen_project(
+    tmp_path: Path, case: str, exit_code: int, second_runs: bool
+) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second é & $x !y"
+    create_project(first)
+    create_project(second)
+    for project in (first, second):
+        (project / "uv.lock").write_text("existing lock", encoding="utf-8")
+    if case == "no-launcher":
+        (second / "start.sh").unlink()
+    bin_dir = tmp_path / "fake tools"
+    bin_dir.mkdir()
+    _write_sh_tool(bin_dir / "git", "exit 0\n")
+    _write_sh_tool(bin_dir / "uv", _POSIX_SWITCHING_UV)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    calls = tmp_path / "uv calls"
+    sh = shutil.which("sh")
+    assert sh is not None
+
+    result = subprocess.run(  # noqa: S603
+        [sh, str(first / "start.sh")],
+        cwd=tmp_path,
+        env={
+            "PATH": str(bin_dir),
+            "TMPDIR": str(temp),
+            "UV_CALLS": str(calls),
+            "FIRST_PROJECT": str(first),
+            "FIRST_EXIT": "0" if case == "switch" else "5",
+            "SWITCH_TO": "" if case == "no-switch" else str(second),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    expected = [
+        "first sync --locked",
+        f"first run --locked python -c {_CHROMIUM_PROBE}",
+        "first run --locked sta-fw dashboard",
+    ]
+    if second_runs:
+        expected += [
+            f"{second.name} sync --locked",
+            f"{second.name} run --locked python -c {_CHROMIUM_PROBE}",
+            f"{second.name} run --locked sta-fw dashboard",
+        ]
+    assert calls.read_text(encoding="utf-8").splitlines() == expected
+    assert list(temp.iterdir()) == []
+
+
+_CHROMIUM_PROBE = (
+    "from sta_fw.setup_checks import chromium_install_exit_code;"
+    " raise SystemExit(chromium_install_exit_code())"
+)
+
+
+_WINDOWS_SWITCHING_UV = (
+    "@echo off\n"
+    'if /i "%CD%"=="%FIRST_PROJECT%" (set "WHO=first") else set "WHO=second"\n'
+    'if "%~3"=="python" (\n'
+    '    >>"%UV_CALLS%" echo %WHO% chromium probe\n'
+    "    exit /b 0\n"
+    ")\n"
+    '>>"%UV_CALLS%" echo %WHO% %*\n'
+    'if not "%~3"=="sta-fw" exit /b 0\n'
+    'if "%WHO%"=="second" exit /b 0\n'
+    'if defined SWITCH_PAYLOAD copy /y "%SWITCH_PAYLOAD%" "%STA_FW_SWITCH_FILE%" >nul\n'
+    "exit /b %FIRST_EXIT%\n"
+)
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows cmd.exe")
+@pytest.mark.parametrize(
+    ("case", "exit_code", "second_runs"),
+    [("switch", 0, True), ("no-switch", 5, False), ("no-launcher", 5, False)],
+)
+def test_windows_launcher_hands_over_to_the_chosen_project(
+    tmp_path: Path, case: str, exit_code: int, second_runs: bool
+) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second é 中 %x% & !y ^z"
+    create_project(first)
+    create_project(second)
+    for project in (first, second):
+        (project / "uv.lock").write_text("existing lock", encoding="ascii")
+    if case == "no-launcher":
+        (second / "start.cmd").unlink()
+    bin_dir = tmp_path / "fake tools"
+    bin_dir.mkdir()
+    (bin_dir / "git.cmd").write_text("@exit /b 0\n", encoding="ascii")
+    (bin_dir / "uv.cmd").write_text(_WINDOWS_SWITCHING_UV, encoding="ascii")
+    payload = tmp_path / "payload.txt"
+    payload.write_bytes(f"{second}\r\n".encode())
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    calls = tmp_path / "uv calls"
+    env = _cmd_environment(bin_dir)
+    env.update(
+        {
+            "TEMP": str(temp),
+            "UV_CALLS": str(calls),
+            "FIRST_PROJECT": str(first),
+            "FIRST_EXIT": "0" if case == "switch" else "5",
+        }
+    )
+    if case != "no-switch":
+        env["SWITCH_PAYLOAD"] = str(payload)
+
+    result = subprocess.run(  # noqa: S603
+        [env["COMSPEC"], "/d", "/v:on", "/c", "start.cmd"],
+        cwd=first,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    expected = [
+        "first sync --locked",
+        "first chromium probe",
+        "first run --locked sta-fw dashboard",
+    ]
+    if second_runs:
+        expected += [
+            "second sync --locked",
+            "second chromium probe",
+            "second run --locked sta-fw dashboard",
+        ]
+    assert calls.read_text(encoding="utf-8").splitlines() == expected
+    assert list(temp.iterdir()) == []
+
+
+_POSIX_WAITING_UV = """
+case "$*" in
+    'run --locked sta-fw dashboard')
+        trap 'exit 1' HUP
+        trap 'exit 130' INT
+        printf '%s\\n' "${STA_FW_SWITCH_FILE-unset}" > "$DASHBOARD_STARTED"
+        while [ ! -e "$STOP_DASHBOARD" ]; do command -p sleep 0.05; done
+        ;;
+esac
+exit 0
+"""
+
+
+def _start_waiting_launcher(tmp_path: Path, temp: Path) -> tuple[subprocess.Popen[bytes], Path]:
+    project = tmp_path / "project"
+    create_project(project)
+    (project / "uv.lock").write_text("existing lock", encoding="utf-8")
+    bin_dir = tmp_path / "fake tools"
+    bin_dir.mkdir()
+    _write_sh_tool(bin_dir / "git", "exit 0\n")
+    _write_sh_tool(bin_dir / "uv", _POSIX_WAITING_UV)
+    started = tmp_path / "started"
+    sh = shutil.which("sh")
+    assert sh is not None
+    with (tmp_path / "stderr").open("wb") as stderr:
+        proc = subprocess.Popen(  # noqa: S603
+            [sh, str(project / "start.sh")],
+            cwd=tmp_path,
+            env={
+                "PATH": str(bin_dir),
+                "TMPDIR": str(temp),
+                "DASHBOARD_STARTED": str(started),
+                "STOP_DASHBOARD": str(tmp_path / "stop"),
+            },
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            start_new_session=True,
+        )
+    deadline = time.monotonic() + 10
+    while not started.is_file():
+        assert proc.poll() is None, (tmp_path / "stderr").read_text(encoding="utf-8")
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    return proc, started
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX sh")
+def test_posix_launcher_removes_the_switch_file_when_the_terminal_closes(tmp_path: Path) -> None:
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    proc, _started = _start_waiting_launcher(tmp_path, temp)
+    assert len(list(temp.iterdir())) == 1
+
+    if sys.platform != "win32":
+        os.killpg(proc.pid, signal.SIGHUP)
+
+    assert proc.wait(timeout=10) == 129
+    assert list(temp.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX sh")
+def test_posix_launcher_stopped_directly_waits_for_the_dashboard_then_cleans_up(
+    tmp_path: Path,
+) -> None:
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    proc, _started = _start_waiting_launcher(tmp_path, temp)
+
+    proc.send_signal(signal.SIGTERM)
+    time.sleep(0.3)
+    assert proc.poll() is None
+    (tmp_path / "stop").touch()
+
+    assert proc.wait(timeout=10) == 143
+    assert list(temp.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX sh")
+def test_posix_launcher_starts_without_switching_when_no_temporary_file_can_be_made(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "stop").touch()
+    proc, started = _start_waiting_launcher(tmp_path, tmp_path / "missing temp")
+
+    assert proc.wait(timeout=10) == 0
+    assert started.read_text(encoding="utf-8") == "unset\n"
+    assert "cannot switch projects" in (tmp_path / "stderr").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX sh")
+def test_posix_launcher_removes_the_switch_file_after_ctrl_c(tmp_path: Path) -> None:
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    proc, _started = _start_waiting_launcher(tmp_path, temp)
+
+    if sys.platform != "win32":
+        os.killpg(proc.pid, signal.SIGINT)
+
+    assert proc.wait(timeout=10) == 130
+    assert list(temp.iterdir()) == []

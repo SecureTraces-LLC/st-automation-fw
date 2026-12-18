@@ -236,6 +236,16 @@ header :focus-visible { outline-color: #ffffff !important; }
 .sta-case-tree .q-item__section--side { padding-left: var(--sta-space-1); }
 .sta-case-tree .q-item__label { overflow-wrap: anywhere; line-height: 1.5 !important; }
 .sta-list { list-style: disc; padding-left: var(--sta-space-5); }
+.sta-folder-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sta-space-2);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.sta-folder-button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .sta-cell-wrap { overflow-wrap: anywhere; }
 .sta-link, .sta-link:visited { color: var(--sta-accent); }
 @media (max-width: 40rem) {

@@ -504,16 +504,20 @@ def yaml_files(directory: Path) -> list[Path]:
     )
 
 
-def load_project(root: Path) -> Project:
+def load_project_settings(root: Path) -> ProjectSettings:
     automation_path = root / "automation.yaml"
     if not automation_path.exists() and not automation_path.is_symlink():
         raise ConfigError("automation.yaml: file not found")
     resolved_automation = resolve_inside(automation_path, root)
     settings_data = load_yaml(resolved_automation, root, rel="automation.yaml")
     try:
-        settings = ProjectSettings.model_validate(settings_data)
+        return ProjectSettings.model_validate(settings_data)
     except ValidationError as exc:
         raise ConfigError(format_validation_error("automation.yaml", exc)) from None
+
+
+def load_project(root: Path) -> Project:
+    settings = load_project_settings(root)
 
     apps_dir = root / "apps"
     apps_list: list[str] = []

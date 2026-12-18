@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import ctypes
 import os
 import secrets
 import shutil
@@ -20,7 +21,6 @@ from sta_fw.catalogue import child_environment
 from sta_fw.tools import WhichLookup
 
 type Spawn = Callable[[Sequence[str], Mapping[str, str]], object]
-type RunHidden = Callable[[Sequence[str], Mapping[str, str], float], int | None]
 
 NO_DISPLAY_NOTE = (
     "No display was found (DISPLAY or WAYLAND_DISPLAY), so the browser stays hidden in this run "
@@ -45,62 +45,6 @@ $icon.ShowBalloonTip({_BALLOON_SECONDS * 1000})
 Start-Sleep -Seconds {_BALLOON_SECONDS}
 $icon.Dispose()
 """
-WINDOW_MARK_VARIABLE = "STA_FW_WINDOW_MARK"
-# Flashes the taskbar button of each visible window whose title holds the mark until that window
-# comes to the front (FLASHW_ALL | FLASHW_TIMERNOFG). The browser updates its window title a moment
-# after the page's, so it looks for up to 5 s. Exit code 0 when a window flashed.
-_WINDOWS_FLASH = f"""
-$mark = $env:{WINDOW_MARK_VARIABLE}
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class StaFwWindowFlash {{
-    delegate bool EnumProc(IntPtr hwnd, IntPtr param);
-    [StructLayout(LayoutKind.Sequential)]
-    struct FlashInfo {{
-        public uint cbSize; public IntPtr hwnd; public uint dwFlags;
-        public uint uCount; public uint dwTimeout;
-    }}
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr param);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
-    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
-    public static int Flash(string mark) {{
-        int flashed = 0;
-        EnumWindows(delegate (IntPtr hwnd, IntPtr param) {{
-            if (!IsWindowVisible(hwnd)) return true;
-            StringBuilder text = new StringBuilder(1024);
-            GetWindowText(hwnd, text, text.Capacity);
-            if (text.ToString().Contains(mark)) {{
-                FlashInfo info = new FlashInfo();
-                info.cbSize = (uint)Marshal.SizeOf(typeof(FlashInfo));
-                info.hwnd = hwnd;
-                info.dwFlags = 15;
-                FlashWindowEx(ref info);
-                flashed++;
-            }}
-            return true;
-        }}, IntPtr.Zero);
-        return flashed;
-    }}
-}}
-'@
-for ($i = 0; $i -lt 50; $i++) {{
-    if ([StaFwWindowFlash]::Flash($mark) -gt 0) {{ exit 0 }}
-    Start-Sleep -Milliseconds 100
-}}
-exit 1
-"""
-# Covers compiling the helper on a slow machine and the 5 s search.
-_FLASH_TIMEOUT_S = 30.0
-_MARK_TITLE = (
-    "([mark]) => { const was = document.title; document.title = `${mark} ${was}`; return was; }"
-)
-_RESTORE_TITLE = (
-    "([mark, was]) => { if (document.title.startsWith(`${mark} `)) document.title = was; }"
-)
 _MACOS_NOTIFICATION = (
     f'display notification (system attribute "{NOTIFY_TEXT_VARIABLE}") '
     f'with title (system attribute "{NOTIFY_TITLE_VARIABLE}")'
@@ -183,7 +127,19 @@ def notification_command(
         system_root = environ.get("SYSTEMROOT") or environ.get("SystemRoot")
         if not system_root:
             return None
-        return _powershell(system_root, _WINDOWS_BALLOON), env
+        script = base64.b64encode(_WINDOWS_BALLOON.encode("utf-16-le")).decode("ascii")
+        command = [
+            str(PureWindowsPath(system_root) / _POWERSHELL),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-EncodedCommand",
+            script,
+        ]
+        return command, env
     if platform == "darwin":
         osascript = which("osascript")
         return None if osascript is None else ([osascript, "-e", _MACOS_NOTIFICATION], env)
@@ -191,21 +147,6 @@ def notification_command(
     if notify_send is None:
         return None
     return [notify_send, "--urgency=critical", "--", short_title, short_text], env
-
-
-def _powershell(system_root: str, script: str) -> list[str]:
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return [
-        str(PureWindowsPath(system_root) / _POWERSHELL),
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-WindowStyle",
-        "Hidden",
-        "-EncodedCommand",
-        encoded,
-    ]
 
 
 def _spawn_detached(args: Sequence[str], env: Mapping[str, str]) -> None:
@@ -249,73 +190,103 @@ def notify(
     return True
 
 
+# FLASHW_ALL | FLASHW_TIMERNOFG: caption and taskbar button, until the window comes to the front.
+_FLASH_UNTIL_FRONT = 0x3 | 0xC
+# The browser updates its window title a moment after the page's.
+_FLASH_TRIES = 50
+_FLASH_EVERY_MS = 100
+# Returns the title as the page reads it back: an empty title's trailing space is dropped.
+_MARK_TITLE = (
+    "(mark) => { const was = document.title; document.title = `${mark} ${was}`;"
+    " return [was, document.title]; }"
+)
+_RESTORE_TITLE = "([was, marked]) => { if (document.title === marked) document.title = was; }"
+
+
 class TitledPage(Protocol):
     """The part of a Playwright page that finding its window needs."""
 
     def evaluate(self, expression: str, arg: object = None) -> object: ...
 
-
-def window_flash_command(
-    mark: str, *, environ: Mapping[str, str] = os.environ, platform: str = sys.platform
-) -> tuple[list[str], dict[str, str]] | None:
-    """The command and environment that flash the taskbar button of the window whose title holds
-    `mark`; None off Windows."""
-    if platform != "win32":
-        return None
-    system_root = environ.get("SYSTEMROOT") or environ.get("SystemRoot")
-    if not system_root:
-        return None
-    env = {**desktop_environment(environ), WINDOW_MARK_VARIABLE: mark}
-    return _powershell(system_root, _WINDOWS_FLASH), env
+    def wait_for_timeout(self, timeout: float) -> None: ...
 
 
-def _run_hidden(args: Sequence[str], env: Mapping[str, str], timeout: float) -> int | None:
-    creationflags = 0
+type WindowFlash = Callable[[str], bool]
+
+
+class _FlashWindowInfo(ctypes.Structure):
+    _fields_ = (
+        ("cbSize", ctypes.c_uint32),
+        ("hwnd", ctypes.c_void_p),
+        ("dwFlags", ctypes.c_uint32),
+        ("uCount", ctypes.c_uint32),
+        ("dwTimeout", ctypes.c_uint32),
+    )
+
+
+def flash_windows_titled(mark: str) -> bool:
+    """Flashes every visible window whose title holds `mark`; True when one did. Windows only."""
     if sys.platform == "win32":
-        creationflags = subprocess.CREATE_NO_WINDOW
-    try:
-        done = subprocess.run(  # noqa: S603
-            list(args),
-            env=dict(env),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
-            creationflags=creationflags,
-        )
-    except subprocess.TimeoutExpired:
-        return None
-    return done.returncode
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        enum_proc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        enum_windows = user32.EnumWindows
+        enum_windows.argtypes = [enum_proc, ctypes.c_void_p]
+        enum_windows.restype = ctypes.c_int
+        is_visible = user32.IsWindowVisible
+        is_visible.argtypes = [ctypes.c_void_p]
+        is_visible.restype = ctypes.c_int
+        get_text = user32.GetWindowTextW
+        get_text.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        get_text.restype = ctypes.c_int
+        flash = user32.FlashWindowEx
+        flash.argtypes = [ctypes.POINTER(_FlashWindowInfo)]
+        flash.restype = ctypes.c_int
+
+        found: list[int] = []
+        text = ctypes.create_unicode_buffer(1024)
+
+        def visit(hwnd: int, _param: int) -> int:
+            if is_visible(hwnd) and get_text(hwnd, text, len(text)) and mark in text.value:
+                found.append(hwnd)
+            return 1
+
+        enum_windows(enum_proc(visit), None)
+        for hwnd in found:
+            info = _FlashWindowInfo(ctypes.sizeof(_FlashWindowInfo), hwnd, _FLASH_UNTIL_FRONT, 0, 0)
+            flash(ctypes.byref(info))
+        return bool(found)
+    return False
 
 
 def flash_browser_window(
     page: TitledPage,
     *,
-    environ: Mapping[str, str] = os.environ,
     platform: str = sys.platform,
-    run: RunHidden = _run_hidden,
+    flash: WindowFlash = flash_windows_titled,
 ) -> bool:
     """Flashes the taskbar button of the page's browser window on Windows until the person
-    switches to it; False where it could not.
+    switches to it; False where it could not. Never raises.
 
     Windows keeps a window that a background program raises behind the one in use, so raising
     it is not enough. The window is found by a random mark put in front of the page's title for
-    the moment it takes; the title is then put back. Never raises.
+    the moment it takes; the title is then put back unless the page changed it meanwhile.
     """
-    mark = f"Waiting for you {secrets.token_hex(3)}"
-    found = window_flash_command(mark, environ=environ, platform=platform)
-    if found is None:
+    if platform != "win32":
         return False
-    command, env = found
+    mark = f"Waiting for you {secrets.token_hex(3)}"
     try:
-        was = page.evaluate(_MARK_TITLE, [mark])
+        marked = page.evaluate(_MARK_TITLE, mark)
     except PlaywrightError:
         return False
     try:
-        return run(command, env, _FLASH_TIMEOUT_S) == 0
-    except OSError, ValueError:
+        for _ in range(_FLASH_TRIES):
+            if flash(mark):
+                return True
+            # Through the page, so the case's own Playwright handlers keep running.
+            page.wait_for_timeout(_FLASH_EVERY_MS)
+        return False
+    except PlaywrightError, OSError:
         return False
     finally:
         with contextlib.suppress(PlaywrightError):
-            page.evaluate(_RESTORE_TITLE, [mark, was])
+            page.evaluate(_RESTORE_TITLE, marked)

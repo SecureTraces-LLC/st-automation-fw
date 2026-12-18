@@ -143,7 +143,8 @@ def _browser_name(channel: MyBrowserChannel) -> str:
 def my_browser_connect_failed(channel: MyBrowserChannel, profile: str, detail: str) -> str:
     browser = _browser_name(channel)
     return (
-        f"Could not connect to your {browser} (profile {profile!r}): {detail}. Install the "
+        f"Could not connect to your {browser} (profile {profile!r}): {detail.rstrip('. ')}. "
+        "Install the "
         f"Playwright Extension in that profile from {EXTENSION_INSTALL_URL}, keep {browser} "
         "open, and approve the connection when the extension asks"
     )

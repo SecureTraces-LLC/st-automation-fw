@@ -468,9 +468,10 @@ sequenceDiagram
   person where to look.
 - On Windows, with `flash_browser_window: true` (the default), the browser's taskbar button also flashes until
   the person switches to it. The case puts a random mark ("Waiting for you 3f9a1c") in front of the page title,
-  a hidden PowerShell flashes each visible window whose title holds the mark (`FlashWindowEx`), and the title is
-  put back, unless the page changed it meanwhile. It looks for the window for up to 5 s; when none is found the
-  case waits as before.
+  flashes each visible window whose title holds the mark (`EnumWindows` and `FlashWindowEx` through ctypes, in
+  the case's own process), and puts the title back, unless the page changed it meanwhile. It looks for the
+  window for up to 5 s, waiting through the page so the case's Playwright handlers keep running; when none is
+  found the case waits as before.
 - `sta-fw run` prints `<case> waits for you: <blocker>. Finish it in the browser window, or answer it on the
   dashboard` once per wait.
 

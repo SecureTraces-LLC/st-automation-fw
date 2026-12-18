@@ -23,6 +23,10 @@ from pydantic import (
     model_validator,
 )
 
+type BrowserMode = Literal["clean", "sign_in_profile", "my_browser"]
+type SessionFolder = Literal["work", "project"]
+type MyBrowserChannel = Literal["msedge", "chrome"]
+
 _PLAIN_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _MAX_PLAIN_NAME_LEN = 40
 _MAX_PROJECT_NAME_LEN = 60
@@ -252,6 +256,10 @@ def _default_references() -> dict[str, str]:
     return dict(DEFAULT_REFERENCES)
 
 
+# A profile folder name inside the browser's user data folder, as Edge and Chrome name them.
+_BROWSER_PROFILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
+
+
 class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -269,11 +277,25 @@ class ProjectSettings(BaseModel):
     allure_report: StrictBool = True
     traces: Literal["failed", "all"] = "failed"
     show_browser: StrictBool = True
+    browser_mode: BrowserMode = "clean"
+    session_folder: SessionFolder = "work"
+    my_browser: MyBrowserChannel = "msedge"
+    my_browser_profile: str = "Default"
 
     @field_validator("name", mode="before")
     @classmethod
     def _validate_name(cls, value: object) -> str:
         return validate_single_line_text(value, label="project name", max_len=_MAX_PROJECT_NAME_LEN)
+
+    @field_validator("my_browser_profile", mode="before")
+    @classmethod
+    def _validate_my_browser_profile(cls, value: object) -> str:
+        if not isinstance(value, str) or not _BROWSER_PROFILE_RE.fullmatch(value):
+            raise ValueError(
+                "my_browser_profile must be a browser profile folder name such as Default or "
+                "Profile 1"
+            )
+        return value
 
     @field_validator("default_environment", mode="before")
     @classmethod

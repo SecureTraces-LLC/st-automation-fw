@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from sta_fw import __version__
-from sta_fw.apps import BROWSER_NOTE_KEY, add_app_options, configure_apps
+from sta_fw.apps import BROWSER_NOTE_KEY, add_app_options, configure_apps, prepare_browser_mode
+from sta_fw.browser_modes import BROWSER_MODES, session_root
 from sta_fw.case_timeout import configure_case_timeout
 from sta_fw.catalogue import write_catalogue
 from sta_fw.config import READ_ONLY_TAG, ConfigError, Project, load_project, production_refusals
@@ -68,6 +69,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         metavar="NAME",
         help="Pick the environment file from environments/<NAME>.yaml (default: project default)",
+    )
+    group.addoption(
+        "--browser-mode",
+        action="store",
+        default=None,
+        choices=BROWSER_MODES,
+        help="Which browser the cases use (default: browser_mode in automation.yaml)",
     )
     group.addoption(
         "--sta-fw-catalogue",
@@ -194,8 +202,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[FOLDERS_KEY] = folders
     config.stash[_SECRET_VALUES_KEY] = values
     config.stash[MASKER_KEY] = masker
-    configure_run(config, folders.work, current_machine())
-    configure_saved_sign_ins(config, folders.work, env_name)
+    run = configure_run(config, folders.work, current_machine())
+    sessions = session_root(project.root, folders.work, project.settings.session_folder)
+    configure_saved_sign_ins(config, sessions, env_name)
+    prepare_browser_mode(config, project, env_name, folders.work, run.files_dir)
     configure_steps(config, project)
     configure_case_timeout(config, project)
     configure_recorder(config, project, env_name, folders, catalogue_key=CATALOGUE_KEY)

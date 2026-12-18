@@ -18,6 +18,7 @@ from typing import Protocol
 from playwright.sync_api import Error as PlaywrightError
 
 from sta_fw.catalogue import child_environment
+from sta_fw.config import BROWSER_LOCATION_VARS, DESKTOP_SESSION_VARS
 from sta_fw.tools import WhichLookup
 
 type Spawn = Callable[[Sequence[str], Mapping[str, str]], object]
@@ -55,33 +56,12 @@ _MAX_TITLE_CHARS = 63
 _MAX_TEXT_CHARS = 255
 
 
-DESKTOP_SESSION_VARS = (
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "XDG_RUNTIME_DIR",
-    "XDG_CURRENT_DESKTOP",
-    "XDG_SESSION_TYPE",
-)
-
-
 def desktop_environment(source: Mapping[str, str]) -> dict[str, str]:
     """The child allowlist plus what a desktop program needs to reach the session's display and
     message bus; never a secret."""
     env = child_environment(source)
     env.update({name: source[name] for name in DESKTOP_SESSION_VARS if name in source})
     return env
-
-
-# Where Playwright looks for Edge, Chrome and its own browsers; folder names only.
-BROWSER_LOCATION_VARS = (
-    "PROGRAMFILES",
-    "PROGRAMFILES(X86)",
-    "PROGRAMW6432",
-    "HOMEDRIVE",
-    "PLAYWRIGHT_BROWSERS_PATH",
-    "XDG_CONFIG_HOME",
-)
 
 
 def browser_environment(source: Mapping[str, str]) -> dict[str, str]:

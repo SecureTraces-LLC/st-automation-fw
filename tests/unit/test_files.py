@@ -15,6 +15,7 @@ from sta_fw.files import (
     open_unlinked_file,
     open_verified,
     read_bytes_bounded,
+    read_unlinked_bounded,
     write_bytes_atomic,
 )
 
@@ -242,3 +243,37 @@ def test_open_verified_refuses_a_file_swapped_during_the_open(
     monkeypatch.setattr(os, "open", swap_then_open)
     with pytest.raises(PathOutsideBaseError, match="changed while it was opened"):
         open_verified(path, base=tmp_path)
+
+
+def test_read_unlinked_bounded_reads_a_regular_file_up_to_the_limit(tmp_path: Path) -> None:
+    (tmp_path / "file.bin").write_bytes(b"12345")
+
+    assert read_unlinked_bounded(tmp_path, Path("file.bin"), max_bytes=5) == b"12345"
+
+
+def test_read_unlinked_bounded_refuses_a_file_over_the_limit_without_leaking(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "file.bin").write_bytes(b"123456")
+
+    with pytest.raises(FileReadError) as exc_info:
+        read_unlinked_bounded(tmp_path, Path("file.bin"), max_bytes=5)
+
+    assert exc_info.value.reason == "too_large"
+    assert str(tmp_path) not in str(exc_info.value)
+
+
+def test_read_unlinked_bounded_refuses_a_symbolic_link(tmp_path: Path) -> None:
+    (target := tmp_path / "target.bin").write_bytes(b"data")
+    _symlink(tmp_path / "link.bin", target)
+
+    with pytest.raises(PathOutsideBaseError):
+        read_unlinked_bounded(tmp_path, Path("link.bin"), max_bytes=100)
+
+
+def test_read_unlinked_bounded_refuses_a_second_hard_link(tmp_path: Path) -> None:
+    (path := tmp_path / "file.bin").write_bytes(b"data")
+    _hard_link(path, tmp_path / "other-name.bin")
+
+    with pytest.raises(PathOutsideBaseError, match="without links"):
+        read_unlinked_bounded(tmp_path, Path("file.bin"), max_bytes=100)

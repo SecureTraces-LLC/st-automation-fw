@@ -3,6 +3,7 @@ context the way My browser uses the person's own (the extension itself cannot ru
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -113,6 +114,27 @@ def test_sign_in_profile_run_stops_when_there_is_no_profile_yet(
     assert not profile_folder(work).exists()
 
 
+def test_a_project_session_folder_inside_the_output_folder_is_refused(
+    pytester: pytest.Pytester, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with run_sign_in_site() as site, tempfile.TemporaryDirectory() as work_elsewhere:
+        _make_project(pytester, tmp_path, monkeypatch, site)
+        # The project inside the output folder; the work folder apart from both.
+        monkeypatch.setenv("STA_FW_OUTPUT_FOLDER", str(pytester.path.parent))
+        monkeypatch.setenv("STA_FW_WORK_FOLDER", str(work_elsewhere))
+        automation = pytester.path / "automation.yaml"
+        automation.write_text(
+            automation.read_text(encoding="utf-8") + "session_folder: project\n",
+            encoding="utf-8",
+        )
+        result = pytester.runpytest_subprocess()
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*The session folder must not be inside the output folder*"])
+    assert not (pytester.path / ".sessions").exists()
+    assert site.form_posts == 0
+
+
 def test_my_browser_run_refuses_a_browser_other_than_chromium(
     pytester: pytest.Pytester, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -145,7 +167,7 @@ class _PersonsBrowser(MyBrowserProvider):
     def __init__(self, browser: Browser) -> None:
         super().__init__("msedge", "Default", "Automation: Test")
         self._persons = browser
-        browser.contexts[0].on("page", self.case_pages.append)
+        browser.contexts[0].on("page", self._track_page)
 
     def get_browser(self) -> Browser:
         return self._persons

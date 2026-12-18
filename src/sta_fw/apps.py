@@ -44,7 +44,6 @@ from sta_fw.browser_modes import (
     my_browser_not_open,
     profile_channel,
     read_storage_state,
-    session_root,
 )
 from sta_fw.config import (
     AppEnvironment,
@@ -202,6 +201,7 @@ class MyBrowserProvider:
         self._browser: Browser | None = None
         self._failure: str | None = None
         self.case_owner: App | None = None
+        # The case's own tabs: those its apps opened, and the tabs those opened.
         self.case_pages: list[Page] = []
 
     @property
@@ -210,6 +210,15 @@ class MyBrowserProvider:
 
     def start_state(self) -> StorageState | None:
         return None
+
+    def _track_page(self, page: Page) -> None:
+        # Decided when the tab opens, while its opener is known: once the opener closes, a
+        # popup from one of the person's own tabs would look like any tab without one.
+        opener: Page | None = None
+        with contextlib.suppress(PlaywrightError):
+            opener = page.opener()
+        if opener is not None and opener in self.case_pages and page not in self.case_pages:
+            self.case_pages.append(page)
 
     def get_browser(self) -> Browser:
         if self._failure is not None:
@@ -231,7 +240,7 @@ class MyBrowserProvider:
                     raise PlaywrightError("the browser offered no window to use")
                 context = browser.contexts[0]
                 context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
-                context.on("page", self.case_pages.append)
+                context.on("page", self._track_page)
             except PlaywrightError as exc:
                 with contextlib.suppress(PlaywrightError):
                     pw.stop()
@@ -347,6 +356,8 @@ class App:
                 page = context.new_page()
                 if shared:
                     page.set_default_timeout(self._config.timeout_ms)
+                    if isinstance(provider, MyBrowserProvider):
+                        provider.case_pages.append(page)
             except BaseException:
                 try:
                     if tracing_started:
@@ -420,13 +431,16 @@ class App:
         except ValueError:
             state = None
         page = self.page
-        if not isinstance(state, dict):
-            store.forget(self._name, self._config.ui_url)
+        if not _looks_like_storage_state(state):
+            # Not a storage state: forgotten. A browser error below is not the file's fault
+            # and leaves it in place.
+            store.forget(self._name, self._config.ui_url, only=raw)
             return False
         page.context.set_storage_state(state)  # type: ignore[arg-type]
         if self._shows_signed_in(signed_in, url, within):
             return True
-        store.forget(self._name, self._config.ui_url)
+        # Only the one this case read: another worker may have saved a working one meanwhile.
+        store.forget(self._name, self._config.ui_url, only=raw)
         page.context.set_storage_state({"cookies": [], "origins": []})
         return False
 
@@ -682,20 +696,6 @@ def _pages_opened_by(first: Page, pages: list[Page]) -> list[Page]:
     return [page for page in mine if not page.is_closed()]
 
 
-def _case_tabs(opened: list[Page]) -> list[Page]:
-    """The tabs opened in the shared context during the case that belong to it: those with no
-    opener (left, or one the case closed) and those a case tab opened. A popup from one of the
-    person's own tabs is theirs."""
-    case: list[Page] = []
-    for page in opened:
-        opener: Page | None = None
-        with contextlib.suppress(PlaywrightError):
-            opener = page.opener()
-        if opener is None or opener in case:
-            case.append(page)
-    return case
-
-
 def _app_open_pages(app: App) -> list[Page]:
     context = app._context
     if context is None:
@@ -707,8 +707,7 @@ def _app_open_pages(app: App) -> list[Page]:
         mine = [] if app._page is None else _pages_opened_by(app._page, list(context.pages))
         provider = app._browser_provider
         if isinstance(provider, MyBrowserProvider) and provider.case_owner is app:
-            case = _case_tabs(provider.case_pages)
-            mine += [p for p in case if p not in mine and not p.is_closed()]
+            mine += [p for p in provider.case_pages if p not in mine and not p.is_closed()]
         return mine
     ctx_pages: object = getattr(context, "pages", None)
     if isinstance(ctx_pages, list):
@@ -766,6 +765,7 @@ def _make_app_fixture(
     trace_mode: Literal["failed", "all"],
     project_name: str,
     flash_window: bool,
+    screenshots_on_failure: bool,
 ) -> object:
     def _app_fixture(
         self: object,
@@ -783,6 +783,7 @@ def _make_app_fixture(
                 person_present=_sta_fw_browser_provider.visible,
                 project_name=project_name,
                 flash_window=flash_window,
+                screenshots_on_failure=screenshots_on_failure,
             )
             # Saved sign-ins belong to the Clean browser; the other modes hold their own sessions.
             if _sta_fw_browser_provider.mode == "clean":
@@ -844,6 +845,37 @@ class _AppsPluginBase:
         _record_used_apps(item, clear=True)
 
 
+def _looks_like_storage_state(state: object) -> bool:
+    if not isinstance(state, dict):
+        return False
+    cookies = state.get("cookies", [])
+    origins = state.get("origins", [])
+    return (
+        isinstance(cookies, list)
+        and isinstance(origins, list)
+        and all(isinstance(item, dict) for item in [*cookies, *origins])
+    )
+
+
+def _xdist_workers(config: pytest.Config) -> int:
+    """How many workers pytest-xdist starts, from `-n` and from `--tx` specs such as `2*popen`."""
+    workers: object = config.getoption("numprocesses", default=None)
+    count = workers if isinstance(workers, int) and not isinstance(workers, bool) else 0
+    if config.getoption("dist", default="no") == "no" and not count:
+        # Without -n or --dist, xdist starts no workers whatever --tx says.
+        return 0
+    specs: object = config.getoption("tx", default=None)
+    from_specs = 0
+    for spec in specs if isinstance(specs, list) else []:
+        times, star, _rest = str(spec).partition("*")
+        try:
+            # As xdist reads it: int(), so "+2*popen" is two.
+            from_specs += int(times) if star else 1
+        except ValueError:
+            from_specs += 1
+    return max(count, from_specs)
+
+
 def configure_apps(config: pytest.Config, project: Project, env_name: str) -> None:
     raw_browser = config.getoption("--browser")
     browser_name = raw_browser if isinstance(raw_browser, str) else "chromium"
@@ -854,8 +886,7 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
     if mode == "my_browser":
         if browser_name != "chromium":
             raise pytest.UsageError("My browser needs --browser chromium (Edge or Chrome)")
-        workers: object = config.getoption("numprocesses", default=None)
-        if workers not in (None, 0, 1):
+        if _xdist_workers(config) > 1:
             raise pytest.UsageError(f"{MY_BROWSER_ONE_AT_A_TIME}; use -n 1 or leave out -n")
         provider: AnyBrowserProvider = MyBrowserProvider(
             project.settings.my_browser,
@@ -889,6 +920,7 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
             project.settings.traces,
             project.settings.name,
             project.settings.flash_browser_window,
+            project.settings.screenshots_on_failure,
         )
         for app_name, app_cls in app_classes.items()
     }
@@ -910,7 +942,7 @@ class _ProfileStateCleanup:
 
 
 def prepare_browser_mode(
-    config: pytest.Config, project: Project, env_name: str, work: Path, files_dir: Path
+    config: pytest.Config, project: Project, env_name: str, root: Path, files_dir: Path
 ) -> None:
     """Sign-in profile: the run's first process copies the profile's sessions into the run's
     files folder once; every worker's case contexts start from that copy."""
@@ -920,7 +952,6 @@ def prepare_browser_mode(
     provider.files_dir = files_dir
     if getattr(config, "workerinput", None) is not None:
         return
-    root = session_root(project.root, work, project.settings.session_folder)
     pw = sync_playwright().start()
     try:
         target = export_profile_state(

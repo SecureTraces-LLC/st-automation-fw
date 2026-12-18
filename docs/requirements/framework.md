@@ -314,11 +314,20 @@ hold live sessions; see [Sign-in sessions](security.md#saved-sign-ins).
 | `work` (default) | The work folder | Replacing the project folder | The work folder is deleted, or on another computer |
 | `project` | `.sessions/` in the project folder | Resetting the work folder | The project folder is replaced without its `.sessions/` folder |
 
-Before writing into `.sessions/`, the framework creates `.sessions/.gitignore` containing `*`, so git ignores
-the folder also in projects made before the template listed it.
+Before writing into the session folder, the framework checks it:
 
-Setup warns when `session_folder` is `project` and the project folder is in OneDrive or on a network share,
-because the sessions would be copied there with it.
+- The session folder, `browser-profile/` and `sign-ins/` must not be links or junctions, so the sessions cannot
+  be sent to another folder.
+- A `.sessions/` folder must not be inside the output folder. A run refuses with "The session folder could not be
+  prepared: The session folder must not be inside the output folder".
+- `.sessions/` is created readable by the current user only on POSIX, and gets a `.gitignore` containing exactly
+  `*` (rewritten when it holds anything else), so git ignores the folder also in projects made before the
+  template listed it. On Windows, `.sessions/` and `browser-profile/` are created for the current user and
+  administrators only (Python's `mkdir` with mode `0o700`).
+
+Setup warns when `session_folder` is `project` and the project folder is in OneDrive or on a Windows or Linux
+network share, because the sessions would be copied there with it. It does not recognise network shares on
+macOS.
 
 ### Sign-in profile
 
@@ -327,13 +336,17 @@ because the sessions would be copied there with it.
 - **Open sign-in browser** on the dashboard opens it visibly with a tab per app of the chosen environment. The
   person signs into each app and closes the window. The profile keeps the sessions for later runs.
 - A browser drops session cookies (cookies without an expiry) when it closes, and many apps sign in with them.
-  So while it is open, the sign-in browser copies its cookies every 2 s into `sta-fw-cookies.json` in the
+  The sign-in browser first puts back the unexpired cookies from `sta-fw-cookies.json` that the profile lost,
+  before any app loads. While it is open, it copies its cookies every 2 s into `sta-fw-cookies.json` in the
   profile folder, writing only when they changed. Local storage and IndexedDB stay in the profile itself; reading
   them would open a tab for every app without one, in front of the person while they sign in.
-- At run start, the run's first process opens the profile hidden, opens each app's `ui_url` once, so the app's
-  local storage and IndexedDB are included, and copies the profile's storage state into the run's files folder.
-  Cookies the profile no longer has are added from `sta-fw-cookies.json`, except cookies that have expired;
-  what the profile has now wins.
+- At run start, after the run's lock is taken (a second process given the same run id is refused first), the
+  run's first process opens the profile hidden with JavaScript off, puts back the same cookies, and opens each
+  app's `ui_url` once, so the app's local storage and IndexedDB are included; Playwright reads them without the
+  app's own code running. It copies the profile's storage state into the run's files folder as it is then, so a
+  cookie an app deleted while it loaded stays deleted.
+  The cookies put back are those in `sta-fw-cookies.json` that the profile lacks and that have not expired; what
+  the profile has wins, and a cookie the browser refuses is skipped without keeping out the others.
   Every case context starts from that copy, so cases stay apart from each other and from the profile. The copy is
   deleted when the run ends, also after a Stop.
 - `browser-profile.lock` next to the profile is held while the sign-in browser is open and while a run copies
@@ -353,16 +366,21 @@ because the sessions would be copied there with it.
   to 5 minutes for that, since the person first has to notice the connect tab.
 - The browser must already be open. A run never starts it: a browser started by the run would end with the run,
   with every tab the person opened meanwhile. A case that finds it closed fails with "Open Edge first: My browser
-  uses the Edge you already have open"; the next case tries again.
+  uses the Edge you already have open"; the next case tries again. Playwright opens the connect page by starting
+  the browser's program, which hands the page to the open browser; if the person closes the browser in the
+  moment between the check and the connect, that program becomes a new browser that ends with the run.
 - The run's tabs open in a tab group titled "Automation: <project name>". The person's own tabs, including a tab
   they pick when approving the connection, and the browser stay open when the run ends.
 - Cases share the person's browser context, and with it their sessions, so the run uses one worker whatever the
-  parallel limit, and the browser is always shown. Review run says why. pytest refuses `-n` above 1 with this
-  mode.
+  parallel limit, and the browser is always shown. Review run says why. pytest refuses more than one worker with
+  this mode, from `-n` or from `--tx` (such as `--tx 2*popen`).
 - Each app sets its `timeout_ms` on its own pages, not on the shared context.
-- A case closes only its own tabs when it ends: the tabs opened during the case that have no opener, or whose
-  opener is one of its tabs. A popup from one of the person's tabs stays. The case never closes, saves or
-  replaces the context, and saved sign-ins are not used.
+- A case closes only its own tabs when it ends: the tabs its apps opened, and the tabs those opened, decided when
+  each tab opens. A tab the person opens, and a popup from one of the person's tabs, stay, also after its opener
+  closes. The case never closes, saves or replaces the context, and saved sign-ins are not used.
+- A Stop ends the run's processes without closing tabs, so the tabs of the case that was running stay open.
+- A tab an app action opens itself with `context.new_page()` has no opener and is not one the case opened through
+  its app, so the case leaves it open. Open further pages from the case's page (a link or `window.open`) instead.
 - One context records one trace at a time, so the first app a case opens records the case's trace; it covers the
   case's other apps too.
 - The context has no base URL, so `BasePage.open` and `use_saved_sign_in` navigate to the address made absolute
@@ -428,7 +446,7 @@ The framework never solves a blocker in code.
 |---|---|
 | Captcha | A frame from Cloudflare Turnstile, hCaptcha, reCAPTCHA or Arkose |
 | Browser check | A Cloudflare-style title such as "Just a moment" or text such as "Verify you are human" |
-| Passkey or security key | The page called `navigator.credentials.get` or `create` with `publicKey`. A watcher added to every app browser notes the call and lets it go on |
+| Passkey or security key | The page called `navigator.credentials.get` or `create` with `publicKey`, other than a conditional (autofill) request, which still lets a password sign in. A watcher added to every app browser notes the call and lets it go on |
 | One-time code | A visible field with `autocomplete="one-time-code"` or a code-like name or label, or text such as "Enter the code we sent" |
 
 ```mermaid
@@ -458,8 +476,10 @@ sequenceDiagram
 
 - While a case waits, its [time limit](#case-time-limit) stands still and other workers keep running.
 - `<run files>/waiting/<key>.json` names the case, variant, title, app, blocker and start time, masked. `<key>.png`
-  is a screenshot of the page. The dashboard writes `<key>.answer` (`continue` or `fail`). The case removes all three
-  when the wait ends. `<key>` is the first 16 hex digits of the SHA-256 of the pytest node ID.
+  is a screenshot of the page, left out for a case tagged `no_screenshots` or when `screenshots_on_failure` is
+  `false`. The dashboard writes `<key>.answer` (`continue` or `fail`); the first answer counts. The case removes
+  all three when the wait ends, and the run's end removes what a Stop left. `<key>` is 16 random hex digits, new
+  for each wait.
 - The desktop notification uses only tools the system already has: a PowerShell `NotifyIcon` balloon on Windows,
   `osascript` on macOS and `notify-send` on Linux when it is installed. It is skipped otherwise. The text reaches
   PowerShell and `osascript` through environment variables, never through the command line.
@@ -893,7 +913,8 @@ deletion or restore a run folder from an interrupted cleanup.
 - Ctrl+C, SIGTERM or SIGHUP from a closed terminal triggers shutdown on Linux and macOS. Ctrl+Break triggers it on
   Windows. SIGHUP is handled only when it has its default action, so a dashboard started under `nohup` keeps
   running after a logout. After shutdown on Ctrl+C the dashboard exits with code 130, without a traceback.
-- Every page shows a "Waiting for you" notice while a case of a running run
+- Every page shows a "Waiting for you" notice while a case of a recorded running run (any dashboard or
+  `sta-fw run` run, or pytest with `--record`)
   [waits for a person](#sign-ins-that-need-a-person). It names the case, app and blocker, shows the screenshot and
   offers "Continue" and "Fail this case". The browser tab title starts with "Waiting for you - " meanwhile.
 - A page that cannot use the work folder shows `The work folder cannot be used: <reasons>`. If it cannot read

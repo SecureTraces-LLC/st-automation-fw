@@ -96,6 +96,18 @@ def test_forgetting_removes_only_that_sign_in(tmp_path: Path) -> None:
     assert store.read("wms", _URL) == _STATE
 
 
+def test_forgetting_only_what_was_read_keeps_a_sign_in_saved_since(tmp_path: Path) -> None:
+    store = SavedSignIns(tmp_path, "qa")
+    store.save("shop", _URL, b"old")
+    store.save("shop", _URL, b"newer")
+
+    store.forget("shop", _URL, only=b"old")
+    assert store.read("shop", _URL) == b"newer"
+
+    store.forget("shop", _URL, only=b"newer")
+    assert store.read("shop", _URL) is None
+
+
 def test_forgetting_a_missing_sign_in_is_quiet(tmp_path: Path) -> None:
     SavedSignIns(tmp_path, "qa").forget("shop", _URL)
 
@@ -122,3 +134,22 @@ def test_a_sign_in_saved_for_one_address_is_not_offered_for_another(tmp_path: Pa
 
     assert store.read("shop", "https://staging.shop.example.test") is None
     assert store.read("shop", _URL) == _STATE
+
+
+def test_saving_through_a_linked_environment_folder_is_refused(tmp_path: Path) -> None:
+    other = SavedSignIns(tmp_path, "prod")
+    other.save("shop", _URL, b"prod-shop")
+    (tmp_path / SIGN_INS_DIRNAME / "qa").parent.mkdir(parents=True, exist_ok=True)
+    try:
+        (tmp_path / SIGN_INS_DIRNAME / "qa").symlink_to(
+            tmp_path / SIGN_INS_DIRNAME / "prod", target_is_directory=True
+        )
+    except OSError, NotImplementedError:
+        pytest.skip("symbolic links are not available")
+
+    assert SavedSignIns(tmp_path, "qa").save("shop", _URL, b"qa-shop") is False
+
+    assert other.read("shop", _URL) == b"prod-shop"
+    assert [p.name for p in (tmp_path / SIGN_INS_DIRNAME / "prod").iterdir()] == [
+        _file_name("shop")
+    ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
@@ -17,6 +18,7 @@ from sta_fw.apps import (
     BrowserProvider,
     MyBrowserProvider,
     ProfileBrowserProvider,
+    _xdist_workers,
     opened_pages,
 )
 from sta_fw.blockers import WEBAUTHN_WATCH_SCRIPT
@@ -67,7 +69,7 @@ class _Page:
         return self._context
 
     def opener(self) -> _Page | None:
-        return self._opener
+        return None if self._opener is None or self._opener.closed else self._opener
 
     def is_closed(self) -> bool:
         return self.closed
@@ -449,6 +451,201 @@ def test_my_browser_app_opens_a_tab_in_the_persons_context_and_closes_only_its_o
     assert context.closed is False
     assert context.tracing.stopped == 1
     assert opened_pages(cast(pytest.Item, _Item([app]))) == []
+
+
+def _open_tab(context: _Context, opener: _Page | None = None) -> _Page:
+    """A tab the browser opened by itself: the provider hears of it when it opens."""
+    page = context.add_page(opener=opener)
+    for handler in context.page_handlers:
+        cast(Callable[[_Page], None], handler)(page)
+    return page
+
+
+def test_my_browser_case_owns_a_popup_of_its_tab_and_the_popups_of_those(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _Context()
+    provider, _pw = _my_browser(monkeypatch, _Browser([context]))
+    app = _app(provider)
+    page = cast(_Page, app.page)
+
+    popup = _open_tab(context, opener=page)
+    popup_of_popup = _open_tab(context, opener=popup)
+
+    assert provider.case_pages == [cast(Page, page), cast(Page, popup), cast(Page, popup_of_popup)]
+    App._release(app)
+    assert context.pages == []
+
+
+def test_my_browser_case_does_not_own_a_popup_of_the_persons_tab_even_after_it_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _Context()
+    provider, _pw = _my_browser(monkeypatch, _Browser([context]))
+    person_tab = context.add_page()
+    app = _app(provider)
+    _ = app.page
+
+    popup = _open_tab(context, opener=person_tab)
+    person_tab.close()
+    later_popup = _open_tab(context, opener=popup)
+
+    assert cast(Page, popup) not in provider.case_pages
+    assert cast(Page, later_popup) not in provider.case_pages
+    App._release(app)
+    assert context.pages == [popup, later_popup]
+
+
+def test_my_browser_case_owns_a_tab_without_an_opener_only_when_its_app_created_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _Context()
+    provider, _pw = _my_browser(monkeypatch, _Browser([context]))
+    app = _app(provider)
+
+    page = cast(_Page, app.page)
+    stray = _open_tab(context)
+
+    assert provider.case_pages == [cast(Page, page)]
+    assert cast(Page, stray) not in provider.case_pages
+    App._release(app)
+    assert context.pages == [stray]
+
+
+def test_my_browser_tab_whose_opener_cannot_be_read_is_not_owned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _Context()
+    provider, _pw = _my_browser(monkeypatch, _Browser([context]))
+    app = _app(provider)
+    _ = app.page
+    stray = _open_tab(context)
+
+    def _broken() -> _Page | None:
+        raise PlaywrightError("Target closed")
+
+    stray.opener = _broken  # type: ignore[method-assign]
+    provider._track_page(cast(Page, stray))
+
+    assert cast(Page, stray) not in provider.case_pages
+
+
+class _Options:
+    def __init__(self, **options: object) -> None:
+        self._options = options
+
+    def getoption(self, name: str, default: object = None) -> object:
+        return self._options.get(name, default)
+
+
+@pytest.mark.parametrize(
+    ("options", "workers"),
+    [
+        ({"numprocesses": 2, "dist": "load"}, 2),
+        ({"numprocesses": 1, "dist": "load"}, 1),
+        ({"numprocesses": 0}, 0),
+        ({"tx": ["2*popen"], "dist": "load"}, 2),
+        ({"tx": ["popen", "popen"], "dist": "load"}, 2),
+        ({"tx": ["popen"], "dist": "load"}, 1),
+        ({"tx": ["3*popen", "popen"], "dist": "load"}, 4),
+        ({"tx": ["popen"], "numprocesses": 3, "dist": "load"}, 3),
+        ({"tx": ["+2*popen"], "dist": "load"}, 2),
+        ({"tx": ["2*popen"], "dist": "no"}, 0),
+        ({"tx": ["2*popen"]}, 0),
+        ({}, 0),
+        ({"tx": None, "numprocesses": None}, 0),
+    ],
+    ids=[
+        "n-2",
+        "n-1",
+        "n-0",
+        "tx-2-times",
+        "tx-twice",
+        "tx-once",
+        "tx-mixed",
+        "tx-and-n",
+        "tx-plus-sign",
+        "tx-dist-no",
+        "tx-dist-default",
+        "none",
+        "unset",
+    ],
+)
+def test_the_xdist_workers_come_from_n_and_from_tx_specs(
+    options: dict[str, object], workers: int
+) -> None:
+    assert _xdist_workers(cast(pytest.Config, _Options(**options))) == workers
+
+
+def _saved_app(tmp_path: Path, state: bytes) -> tuple[_ShopApp, SavedSignIns, _Page]:
+    app = _app(_CleanProvider(_Browser()))
+    store = SavedSignIns(tmp_path / "work", "qa")
+    store.save("shop", _URL, state)
+    app._saved_sign_ins = store
+    return app, store, cast(_Page, app.page)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        b'{"cookies": "broken", "origins": []}',
+        b'{"cookies": [], "origins": "broken"}',
+        b'{"cookies": [1], "origins": []}',
+    ],
+)
+def test_a_saved_sign_in_of_the_wrong_shape_is_forgotten_and_never_given_to_the_browser(
+    tmp_path: Path, state: bytes
+) -> None:
+    app, store, page = _saved_app(tmp_path, state)
+    locator = _Locator(visible=True)
+
+    assert app.use_saved_sign_in(cast(Locator, locator), url="/home") is False
+
+    assert store.read("shop", _URL) is None
+    assert page.context.state_writes == []
+    assert page.visited == []
+    assert locator.waits == []
+
+
+def test_a_browser_error_while_loading_a_saved_sign_in_propagates_and_keeps_the_file(
+    tmp_path: Path,
+) -> None:
+    saved = b'{"cookies": [], "origins": []}'
+    app, store, page = _saved_app(tmp_path, saved)
+
+    def _fail(_state: object) -> None:
+        raise PlaywrightError("Target closed")
+
+    page.context.set_storage_state = _fail  # type: ignore[method-assign,assignment]
+
+    with pytest.raises(PlaywrightError, match="Target closed"):
+        app.use_saved_sign_in(cast(Locator, _Locator(visible=True)))
+
+    assert store.read("shop", _URL) == saved
+
+
+def test_a_saved_sign_in_that_is_not_an_object_is_forgotten(tmp_path: Path) -> None:
+    app, store, _page = _saved_app(tmp_path, b"[1, 2]")
+
+    assert app.use_saved_sign_in(cast(Locator, _Locator(visible=True))) is False
+
+    assert store.read("shop", _URL) is None
+
+
+def test_a_saved_sign_in_that_no_longer_works_is_forgotten_unless_a_newer_one_was_saved(
+    tmp_path: Path,
+) -> None:
+    app, store, _page = _saved_app(tmp_path, b'{"cookies": [], "origins": []}')
+    newer = b'{"cookies": [{"name": "n"}], "origins": []}'
+
+    class _Racing(_Locator):
+        def wait_for(self, *, state: str, timeout: float) -> None:
+            store.save("shop", _URL, newer)
+            super().wait_for(state=state, timeout=timeout)
+
+    assert app.use_saved_sign_in(cast(Locator, _Racing(visible=False))) is False
+
+    assert store.read("shop", _URL) == newer
 
 
 class _AdminApp(App):

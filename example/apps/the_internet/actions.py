@@ -46,7 +46,7 @@ class TheInternet(App):
         secure = SecurePage(self)
         secure.sign_out.click()
         secure.open()
-        self.expect(self.page).to_have_url(LoginPage.path)
+        self.expect(self.page).to_have_url(self.address(LoginPage.path))
         self.expect_signed_out()
 
     def expect_signed_out(self) -> None:

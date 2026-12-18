@@ -162,6 +162,16 @@ def open_unlinked_file(path: Path, *, base: Path) -> Iterator[BufferedReader[Fil
         yield stream
 
 
+def read_unlinked_bounded(base: Path, relative: Path, *, max_bytes: int) -> bytes:
+    """A file below `base`, read under the rules of `open_verified` (no link, no second hard
+    link, not swapped while opened), at most `max_bytes`. FileReadError when it is larger."""
+    with open_unlinked_file(unlinked_file(base, relative), base=base) as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise FileReadError("too_large", "File is too large")
+    return data
+
+
 def unlinked_file(base: Path, relative: Path) -> Path:
     """Check every component below a trusted base and return the exact file path."""
     if relative.anchor or not relative.parts or ".." in relative.parts:

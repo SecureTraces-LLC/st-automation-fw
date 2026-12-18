@@ -89,7 +89,7 @@ def resolve_session_root(project: Project, environ: Mapping[str, str] = os.envir
         problem = work_folder_problem(folders, project.root, environ)
         if problem is not None:
             raise ConfigError(problem)
-    return prepare_session_root(project.root, folders.work, project.settings.session_folder)
+    return prepare_session_root(project.root, folders, project.settings.session_folder)
 
 
 def profile_is_free(project: Project, environ: Mapping[str, str] = os.environ) -> bool:

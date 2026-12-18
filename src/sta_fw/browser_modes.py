@@ -26,12 +26,14 @@ from playwright.sync_api import Error as PlaywrightError
 from sta_fw.config import BrowserMode, MyBrowserChannel, Project, SessionFolder
 from sta_fw.files import (
     FileReadError,
-    read_bytes_bounded,
-    unlinked_file,
+    check_unlinked_path,
+    read_unlinked_bounded,
     write_bytes_atomic,
     write_inside,
 )
+from sta_fw.folders import Folders, is_same_or_inside
 from sta_fw.runlock import try_file_lock
+from sta_fw.saved_sign_ins import SIGN_INS_DIRNAME
 
 BROWSER_MODES: tuple[BrowserMode, ...] = get_args(BrowserMode.__value__)
 MODE_LABELS: dict[BrowserMode, str] = {
@@ -93,15 +95,64 @@ def session_root(project_root: Path, work: Path, session_folder: SessionFolder) 
     return work
 
 
-def prepare_session_root(project_root: Path, work: Path, session_folder: SessionFolder) -> Path:
-    """`session_root`, with a project-folder one set to be ignored by git before anything is
-    written into it."""
-    root = session_root(project_root, work, session_folder)
+class SessionFolderError(OSError):
+    """The session folder is in a place that would expose the sessions in it."""
+
+
+_IGNORE_ALL = b"*\n"
+
+
+def prepare_session_root(
+    project_root: Path, folders: Folders, session_folder: SessionFolder
+) -> Path:
+    """`session_root`, checked and set up before anything is written into it.
+
+    The folder and the profile and sign-ins folders in it must not be links, so the sessions
+    cannot be sent elsewhere. A project session folder must not be inside the shared output
+    folder, is readable by this user only on POSIX, and ignores itself in git."""
+    root = session_root(project_root, folders.work, session_folder)
+    anchor = project_root if session_folder == "project" else folders.work
+    if session_folder == "project" and any(
+        _inside(root, output) for output in (folders.output_root, folders.output)
+    ):
+        raise SessionFolderError("The session folder must not be inside the output folder")
+    for inner in (PROFILE_DIRNAME, SIGN_INS_DIRNAME):
+        check_unlinked_path(anchor, root / inner)
     if session_folder == "project":
-        ignore = root / ".gitignore"
-        if not ignore.is_file():
-            write_inside(ignore, project_root, lambda path: write_bytes_atomic(path, b"*\n"))
+        root.mkdir(mode=0o700, exist_ok=True)
+        try:
+            current: bytes | None = read_unlinked_bounded(
+                root, Path(".gitignore"), max_bytes=len(_IGNORE_ALL)
+            )
+        except FileNotFoundError:
+            current = None
+        except FileReadError:
+            current = b""
+        if current != _IGNORE_ALL:
+            write_inside(
+                root / ".gitignore", root, lambda path: write_bytes_atomic(path, _IGNORE_ALL)
+            )
     return root
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    """By name, and by the folders' identity for a case-insensitive volume or another spelling of
+    the same folder; `path` itself may not exist yet."""
+    if is_same_or_inside(path, parent):
+        return True
+    for folder in (path, *path.parents):
+        with contextlib.suppress(OSError):
+            if folder.exists() and parent.exists() and folder.samefile(parent):
+                return True
+    return False
+
+
+def checked_profile_folder(root: Path) -> Path:
+    """The profile folder, refused when it is a link; created readable by this user only."""
+    profile = profile_folder(root)
+    check_unlinked_path(root, profile)
+    profile.mkdir(mode=0o700, exist_ok=True)
+    return profile
 
 
 def app_ui_urls(project: Project, environment: str) -> list[str]:
@@ -224,7 +275,7 @@ def read_storage_state(base: Path, relative: Path) -> dict[str, object] | None:
     is none that can be read."""
     try:
         loaded: object = json.loads(
-            read_bytes_bounded(unlinked_file(base, relative), max_bytes=_MAX_STATE_BYTES)
+            read_unlinked_bounded(base, relative, max_bytes=_MAX_STATE_BYTES)
         )
     except OSError, FileReadError, ValueError:
         return None
@@ -253,20 +304,48 @@ def _items(state: dict[str, object], key: str) -> list[dict[str, object]]:
     return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
 
 
-def merge_states(
-    fresh: dict[str, object], snapshot: dict[str, object], *, now: float | None = None
-) -> dict[str, object]:
-    """The profile's current storage, plus the cookies only the sign-in browser's snapshot still
-    has (session cookies the browser dropped on close), unless they expired."""
+def _cookie_identity(cookie: dict[str, object]) -> str:
+    # A partitioned cookie is one per top-level site (and, in Chromium, per cross-site ancestor),
+    # so the partition is part of its identity. As JSON, a malformed value cannot break the set.
+    fields = ("name", "domain", "path", "partitionKey", "_crHasCrossSiteAncestor")
+    return json.dumps([cookie.get(field) for field in fields], sort_keys=True, default=str)
+
+
+def _alive(cookie: dict[str, object], moment: float) -> bool:
+    expires = cookie.get("expires", -1)
+    return not isinstance(expires, int | float) or expires < 0 or expires > moment
+
+
+def missing_cookies(
+    current: list[dict[str, object]], snapshot: dict[str, object], *, now: float | None = None
+) -> list[dict[str, object]]:
+    """The snapshot's cookies that have not expired and that `current` lacks."""
     moment = time.time() if now is None else now
-    cookies = _items(fresh, "cookies")
-    known = {(c.get("name"), c.get("domain"), c.get("path")) for c in cookies}
-    for cookie in _items(snapshot, "cookies"):
-        expires = cookie.get("expires", -1)
-        alive = not isinstance(expires, int | float) or expires < 0 or expires > moment
-        if alive and (cookie.get("name"), cookie.get("domain"), cookie.get("path")) not in known:
-            cookies.append(cookie)
-    return {"cookies": cookies, "origins": _items(fresh, "origins")}
+    known = {_cookie_identity(cookie) for cookie in current}
+    return [
+        cookie
+        for cookie in _items(snapshot, "cookies")
+        if _alive(cookie, moment) and _cookie_identity(cookie) not in known
+    ]
+
+
+def restore_profile_cookies(context: BrowserContext, root: Path) -> None:
+    """Puts back into the open profile the session cookies its browser dropped when it last
+    closed, before any page loads: an app would otherwise start a signed-out session, and the
+    sign-in browser's next copy would replace the snapshot that still holds the sign-in.
+
+    One at a time, so a cookie the browser refuses does not keep the others out."""
+    snapshot = read_storage_state(root, Path(PROFILE_DIRNAME, PROFILE_SNAPSHOT_FILENAME))
+    if snapshot is None:
+        return
+    current = cast(list[dict[str, object]], context.cookies())
+    for cookie in missing_cookies(current, snapshot):
+        with contextlib.suppress(PlaywrightError, TypeError, ValueError):
+            context.add_cookies([cookie])  # type: ignore[list-item]
+
+
+def _distinct_addresses(urls: Iterable[str]) -> list[str]:
+    return sorted({url for url in urls if _origin(url) is not None})
 
 
 def export_profile_state(
@@ -280,30 +359,35 @@ def export_profile_state(
     """Copies the sign-in profile's sessions for the given apps into the run's files folder.
 
     Each app's address is opened once, because a browser hands over an origin's local storage
-    and IndexedDB only for origins it has a page for."""
-    origins = sorted({origin for url in urls if (origin := _origin(url)) is not None})
+    and IndexedDB only for origins it has a page for: the app's own address, not its origin's
+    root, which may send the browser to another origin. JavaScript is off, so no app code runs
+    with the person's sessions before the run's selection is checked; Playwright still reads
+    the storage."""
+    addresses = _distinct_addresses(urls)
     profile = profile_folder(root)
     if not profile.is_dir():
         raise BrowserModeError(
             "No sign-in profile yet; open the sign-in browser on the dashboard and sign in first"
         )
+    check_unlinked_path(root, profile)
     with profile_lock(root) as locked:
         if not locked:
             raise BrowserModeError(profile_in_use_message())
         try:
             context = pw.chromium.launch_persistent_context(
-                str(profile), channel=channel, headless=True
+                str(profile), channel=channel, headless=True, java_script_enabled=False
             )
         except PlaywrightError as exc:
             raise BrowserModeError(
                 f"The sign-in profile could not be opened: {exc.message}"
             ) from None
         try:
+            restore_profile_cookies(context, root)
             page = context.new_page()
-            for origin in origins:
+            for address in addresses:
                 with contextlib.suppress(PlaywrightError):
                     page.goto(
-                        origin, wait_until="domcontentloaded", timeout=_PROFILE_PAGE_TIMEOUT_MS
+                        address, wait_until="domcontentloaded", timeout=_PROFILE_PAGE_TIMEOUT_MS
                     )
             fresh = context.storage_state(indexed_db=True)
         except PlaywrightError as exc:
@@ -313,7 +397,8 @@ def export_profile_state(
         finally:
             with contextlib.suppress(PlaywrightError):
                 context.close()
-        snapshot = read_storage_state(root, Path(PROFILE_DIRNAME, PROFILE_SNAPSHOT_FILENAME))
-        state = merge_states(cast(dict[str, object], fresh), snapshot or {})
+        # The profile after the snapshot's cookies were put back: a cookie an app deleted while
+        # it loaded stays deleted.
+        state = cast(dict[str, object], fresh)
     _write_state(files_dir, Path(PROFILE_STATE_FILENAME), json.dumps(state).encode("utf-8"))
     return files_dir / PROFILE_STATE_FILENAME

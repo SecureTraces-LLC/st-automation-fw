@@ -448,6 +448,10 @@ def _is_git_marker(marker: Path) -> bool:
     return False
 
 
+def is_same_or_inside(child: Path, parent: Path, platform: str = sys.platform) -> bool:
+    return _is_same_or_inside(child, parent, platform)
+
+
 def _is_same_or_inside(child: Path, parent: Path, platform: str) -> bool:
     child_norm = _normalize_for_compare(child, platform)
     parent_norm = _normalize_for_compare(parent, platform)

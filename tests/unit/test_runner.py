@@ -23,6 +23,7 @@ from sta_fw.dashboard.app import _recover_abandoned_runs_on_start
 from sta_fw.database import connect_database, database_path, ensure_database
 from sta_fw.desktop import NO_DISPLAY_NOTE
 from sta_fw.folders import Folders
+from sta_fw.handover import WAITING_DIRNAME, WaitingRequest, new_waiting_key
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import Masker
 from sta_fw.processes import ProcessTree
@@ -1058,6 +1059,44 @@ def test_a_run_the_starter_finalises_keeps_its_backup_note_in_the_history(
     expected = "Backup failed: Disk full near ****" if fails else None
     assert run.backup_note == expected
     assert _backup_note(work, _HELD_RUN_ID) == expected
+
+
+def test_finalise_clears_the_waiting_files_a_stopped_case_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "work"
+    _seed_running_run(work, _HELD_RUN_ID)
+    monkeypatch.setattr(runner, "publish_run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner, "save_run_backup", lambda *_args, **_kwargs: None)
+    files_dir = run_files_dir(work, _HELD_RUN_ID)
+    WaitingRequest.open(
+        files_dir,
+        new_waiting_key(),
+        case_id="ORD-1",
+        variant_id="",
+        case_title="Place an order",
+        app="shop",
+        blocker="A one-time code is needed",
+        screenshot=b"png-bytes",
+    )
+    (files_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    run = RunningRun(
+        _HELD_RUN_ID,
+        cast(ProcessTree, _ExitedTree()),
+        RunRecorder(database_path(work), _HELD_RUN_ID, files_dir, Masker([])),
+        Masker([]),
+        folders=Folders(tmp_path / "output", tmp_path / "output" / "Demo", work),
+        project=_project(_write_project(tmp_path / "project")),
+        environment="qa",
+        environ={},
+        on_finished=lambda: None,
+    )
+
+    run._begin()
+    run.wait(timeout=30.0)
+
+    assert list((files_dir / WAITING_DIRNAME).iterdir()) == []
+    assert (files_dir / "keep.txt").is_file()
 
 
 @pytest.mark.parametrize("linked", [False, True], ids=["file", "link"])

@@ -45,6 +45,7 @@ from sta_fw.database import HISTORY_ERROR, DatabaseError, database_path
 from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import PathOutsideBaseError, unlinked_file
 from sta_fw.folders import Folders, folder_problems, resolve_folders, work_folder_message
+from sta_fw.handover import clear_waiting
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import (
     Masker,
@@ -512,6 +513,8 @@ class RunningRun:
         # must not stay in the run folder.
         with contextlib.suppress(OSError):
             unlinked_file(self.files_dir, Path(PROFILE_STATE_FILENAME)).unlink(missing_ok=True)
+        # Nor the screenshot of a sign-in page a case was waiting on.
+        clear_waiting(self.files_dir)
         self._reader.join(_READER_JOIN_TIMEOUT_S)
         if not self._reader.is_alive():
             # A process that outlived pytest may still hold the pipe; closing it under the

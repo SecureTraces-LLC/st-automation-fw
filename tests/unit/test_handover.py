@@ -7,24 +7,26 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
 from sta_fw.case_timeout import _CaseTimeoutPlugin
 from sta_fw.database import connect_database, database_path, ensure_database
+from sta_fw.files import write_bytes_atomic
 from sta_fw.handover import (
     WAITING_DIRNAME,
     CaseLink,
     WaitingRequest,
+    clear_waiting,
     needs_a_person,
+    new_waiting_key,
     read_answer,
     read_screenshot,
     read_waiting,
     running_run_ids,
     wait_for_person,
     waiting_cases,
-    waiting_key,
     write_answer,
 )
 from sta_fw.masking import MASKER_KEY, Masker
@@ -32,7 +34,7 @@ from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.runs import RUN_KEY, RunContext, run_files_dir
 
 _NODEID = "workflows/sales/orders/test_orders.py::test_place_order"
-_KEY = waiting_key(_NODEID)
+_KEY = "0123456789abcdef"
 _BLOCKER = "A one-time code is needed"
 _SINCE = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 
@@ -51,16 +53,22 @@ def _open(files_dir: Path, key: str = _KEY, **changes: object) -> WaitingRequest
     return WaitingRequest.open(files_dir, key, **details)  # type: ignore[arg-type]
 
 
+def _answer_waiting(files_dir: Path, answer: str) -> None:
+    [case] = read_waiting(files_dir, _RUNNING)
+    write_answer(files_dir, case.key, answer)  # type: ignore[arg-type]
+
+
 def _names(files_dir: Path) -> list[str]:
     folder = files_dir / WAITING_DIRNAME
     return sorted(entry.name for entry in folder.iterdir()) if folder.is_dir() else []
 
 
-def test_the_waiting_key_is_a_stable_16_digit_hex_name_per_case() -> None:
-    assert waiting_key(_NODEID) == _KEY
-    assert len(_KEY) == 16
-    assert int(_KEY, 16) >= 0
-    assert waiting_key(_NODEID + "[x]") != _KEY
+def test_each_wait_gets_a_new_16_digit_hex_key() -> None:
+    keys = {new_waiting_key() for _ in range(20)}
+
+    assert len(keys) == 20
+    assert {len(key) for key in keys} == {16}
+    assert all(int(key, 16) >= 0 for key in keys)
 
 
 def test_opening_a_request_writes_the_description_and_the_screenshot(tmp_path: Path) -> None:
@@ -103,6 +111,107 @@ def test_an_answer_is_read_back_and_closing_removes_all_three_files(tmp_path: Pa
 
 def test_closing_a_request_that_was_never_opened_is_quiet(tmp_path: Path) -> None:
     WaitingRequest(tmp_path, _KEY).close()
+
+
+def test_a_failed_description_write_leaves_no_screenshot_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    def _write(path: Path, data: bytes) -> None:
+        if path.suffix == ".json":
+            raise OSError("disk full")
+        write_bytes_atomic(path, data)
+
+    monkeypatch.setattr("sta_fw.handover.write_bytes_atomic", _write)
+
+    with pytest.raises(OSError, match="disk full"):
+        _open(tmp_path)
+
+    assert _names(tmp_path) == []
+
+
+def test_a_second_answer_is_refused_and_the_first_one_stays(tmp_path: Path) -> None:
+    _open(tmp_path)
+
+    assert write_answer(tmp_path, _KEY, "continue") is True
+    assert write_answer(tmp_path, _KEY, "fail") is False
+
+    assert read_answer(tmp_path, _KEY) == "continue"
+
+
+def test_an_answer_for_an_earlier_wait_of_the_same_case_finds_nothing(tmp_path: Path) -> None:
+    earlier = new_waiting_key()
+    _open(tmp_path, earlier).close()
+    later = new_waiting_key()
+    request = _open(tmp_path, later)
+
+    assert write_answer(tmp_path, earlier, "continue") is False
+
+    assert request.answer() is None
+    assert _names(tmp_path) == [f"{later}.json", f"{later}.png"]
+
+
+def test_clearing_the_waiting_files_removes_every_wait_and_nothing_else(tmp_path: Path) -> None:
+    first, second = new_waiting_key(), new_waiting_key()
+    _open(tmp_path, first)
+    _open(tmp_path, second)
+    write_answer(tmp_path, second, "fail")
+    folder = tmp_path / WAITING_DIRNAME
+    (folder / "notes.txt").write_text("keep", encoding="utf-8")
+    (tmp_path / "keep.json").write_text("{}", encoding="utf-8")
+
+    clear_waiting(tmp_path)
+
+    assert _names(tmp_path) == ["notes.txt"]
+    assert (tmp_path / "keep.json").is_file()
+
+
+def test_clearing_also_removes_a_write_a_stop_cut_short(tmp_path: Path) -> None:
+    _open(tmp_path)
+    folder = tmp_path / WAITING_DIRNAME
+    (folder / f".{_KEY}-x.tmp").write_bytes(b"half")
+    (folder / ".notes-x.tmp").write_bytes(b"keep")
+    (folder / f"{_KEY}-x.tmp").write_bytes(b"keep")
+
+    clear_waiting(tmp_path)
+
+    assert _names(tmp_path) == [".notes-x.tmp", f"{_KEY}-x.tmp"]
+
+
+def test_a_failed_answer_write_leaves_no_file_and_a_later_answer_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open(tmp_path)
+    real_open = Path.open
+
+    class _Failing:
+        def __init__(self, stream: object) -> None:
+            self._stream = stream
+
+        def __enter__(self) -> _Failing:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            cast(Any, self._stream).close()
+
+        def write(self, _data: bytes) -> int:
+            raise OSError("disk full")
+
+    def _open_failing(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        stream = real_open(self, mode, *args, **kwargs)
+        return _Failing(stream) if self.suffix == ".answer" else stream
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", _open_failing)
+        assert write_answer(tmp_path, _KEY, "continue") is False
+
+    assert f"{_KEY}.answer" not in _names(tmp_path)
+    assert write_answer(tmp_path, _KEY, "fail") is True
+    assert read_answer(tmp_path, _KEY) == "fail"
+
+
+def test_clearing_without_a_waiting_folder_is_quiet(tmp_path: Path) -> None:
+    clear_waiting(tmp_path)
 
 
 def test_opening_again_clears_an_answer_left_by_an_earlier_wait(tmp_path: Path) -> None:
@@ -161,8 +270,8 @@ def test_an_answer_with_surrounding_whitespace_still_counts(tmp_path: Path) -> N
 def test_waiting_cases_of_a_run_are_listed_oldest_first_with_their_details(
     tmp_path: Path,
 ) -> None:
-    later = waiting_key("b")
-    earlier = waiting_key("a")
+    later = "b0b0b0b0b0b0b0b0"
+    earlier = "a0a0a0a0a0a0a0a0"
     _open(tmp_path, later, case_id="LATE", now=_SINCE + timedelta(minutes=5))
     _open(tmp_path, earlier, case_id="EARLY", now=_SINCE)
 
@@ -196,23 +305,23 @@ def test_read_waiting_skips_what_is_not_a_valid_request(tmp_path: Path) -> None:
     _open(tmp_path, case_id="GOOD")
     folder = tmp_path / WAITING_DIRNAME
     good = json.loads((folder / f"{_KEY}.json").read_text(encoding="utf-8"))
-    (folder / f"{waiting_key('malformed')}.json").write_text("{not json", encoding="utf-8")
-    (folder / f"{waiting_key('list')}.json").write_text("[1, 2]", encoding="utf-8")
-    (folder / f"{waiting_key('no-since')}.json").write_text(
+    (folder / f"{'1111111111111111'}.json").write_text("{not json", encoding="utf-8")
+    (folder / f"{'2222222222222222'}.json").write_text("[1, 2]", encoding="utf-8")
+    (folder / f"{'3333333333333333'}.json").write_text(
         json.dumps({k: v for k, v in good.items() if k != "since"}), encoding="utf-8"
     )
-    (folder / f"{waiting_key('bad-since')}.json").write_text(
+    (folder / f"{'4444444444444444'}.json").write_text(
         json.dumps({**good, "since": "yesterday"}), encoding="utf-8"
     )
-    (folder / f"{waiting_key('number')}.json").write_text(
+    (folder / f"{'5555555555555555'}.json").write_text(
         json.dumps({**good, "app": 5}), encoding="utf-8"
     )
     (folder / "UPPERCASEKEY00000.json").write_text(json.dumps(good), encoding="utf-8")
     (folder / "short.json").write_text(json.dumps(good), encoding="utf-8")
-    (folder / f"{waiting_key('png')}.png").write_bytes(b"png")
-    (folder / f"{waiting_key('txt')}.txt").write_text(json.dumps(good), encoding="utf-8")
+    (folder / f"{'6666666666666666'}.png").write_bytes(b"png")
+    (folder / f"{'7777777777777777'}.txt").write_text(json.dumps(good), encoding="utf-8")
     (folder / ".json").write_text(json.dumps(good), encoding="utf-8")
-    (folder / f"{waiting_key('dir')}.json").mkdir()
+    (folder / f"{'8888888888888888'}.json").mkdir()
 
     assert [case.case_id for case in read_waiting(tmp_path, "run")] == ["GOOD"]
 
@@ -354,7 +463,10 @@ class _PluginManager:
 
 
 class _Item:
-    def __init__(self, files_dir: Path, *, masker: Masker | None = None) -> None:
+    def __init__(
+        self, files_dir: Path, *, masker: Masker | None = None, tags: tuple[str, ...] = ()
+    ) -> None:
+        self.tags = tags
         self.nodeid = _NODEID
         self.name = "test_place_order"
         self.stash = pytest.Stash()
@@ -363,8 +475,8 @@ class _Item:
         if masker is not None:
             self.config.stash[MASKER_KEY] = masker
 
-    def get_closest_marker(self, _name: str) -> None:
-        return None
+    def get_closest_marker(self, name: str) -> object | None:
+        return object() if name in self.tags else None
 
     def as_item(self) -> pytest.Item:
         return cast(pytest.Item, self)
@@ -443,7 +555,9 @@ def test_the_dashboard_files_exist_while_waiting_and_are_gone_afterwards(tmp_pat
     )
 
     assert finished is True
-    assert page.files_seen_while_waiting == [[f"{_KEY}.json", f"{_KEY}.png"]] * 2
+    assert [
+        [name.rpartition(".")[2] for name in names] for names in page.files_seen_while_waiting
+    ] == [["json", "png"]] * 2
     assert page.waits == [500, 500]
     assert _names(tmp_path) == []
 
@@ -471,7 +585,7 @@ def test_the_waiting_description_holds_the_masked_case_details(tmp_path: Path) -
 
 
 def test_a_continue_answer_ends_the_wait_with_false(tmp_path: Path) -> None:
-    page = _Page(on_wait=lambda: write_answer(tmp_path, _KEY, "continue"))
+    page = _Page(on_wait=lambda: _answer_waiting(tmp_path, "continue"))
     _, link = _link(tmp_path)
 
     finished = wait_for_person(
@@ -484,7 +598,7 @@ def test_a_continue_answer_ends_the_wait_with_false(tmp_path: Path) -> None:
 
 
 def test_a_fail_answer_fails_the_case_and_removes_the_files(tmp_path: Path) -> None:
-    page = _Page(on_wait=lambda: write_answer(tmp_path, _KEY, "fail"))
+    page = _Page(on_wait=lambda: _answer_waiting(tmp_path, "fail"))
     _, link = _link(tmp_path)
 
     with pytest.raises(pytest.fail.Exception) as raised:
@@ -629,3 +743,32 @@ def test_the_browser_window_does_not_flash_without_a_person(tmp_path: Path) -> N
 
     with pytest.raises(pytest.fail.Exception):
         wait_for_person(_Page(), _BLOCKER, app="shop", link=unseen, flasher=flasher)
+
+
+def test_no_waiting_screenshot_is_taken_when_the_project_turned_failure_screenshots_off(
+    tmp_path: Path,
+) -> None:
+    page = _Page()
+    page.files_dir = tmp_path
+    item, _ = _link(tmp_path)
+    link = CaseLink(item=item.as_item(), person_present=True, screenshots_on_failure=False)
+
+    wait_for_person(page, _BLOCKER, app="shop", link=link, done=lambda: True, notifier=_Notifier())
+
+    assert page.screenshots == 0
+
+
+def test_no_waiting_screenshot_is_taken_for_a_no_screenshots_case(tmp_path: Path) -> None:
+    page = _Page()
+    item = _Item(tmp_path, tags=("no_screenshots",))
+    link = CaseLink(item=item.as_item(), person_present=True)
+    seen: list[bool] = []
+
+    def done() -> bool:
+        seen.extend(case.has_screenshot for case in read_waiting(tmp_path, _RUNNING))
+        return True
+
+    wait_for_person(page, _BLOCKER, app="shop", link=link, done=done, notifier=_Notifier())
+
+    assert page.screenshots == 0
+    assert seen == [False]

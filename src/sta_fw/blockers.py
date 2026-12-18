@@ -36,7 +36,11 @@ WEBAUTHN_WATCH_SCRIPT = """
 # passkey was asked for, and the start of the visible text.
 PAGE_FACTS_SCRIPT = """
 () => {
-  const shown = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const shown = (el) => {
+    if (!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)) return false;
+    const style = getComputedStyle(el);
+    return style.visibility === "visible" && style.display !== "none";
+  };
   const codeWords = new RegExp(
     "one.?time|otp|totp|mfa|2fa|two.?factor|verification.?code|passcode|security.?code|auth.?code",
     "i",

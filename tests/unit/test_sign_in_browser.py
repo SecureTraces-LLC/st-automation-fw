@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -12,29 +13,47 @@ from sta_fw.browser_modes import (
     profile_in_use_message,
     profile_lock,
 )
-from sta_fw.sign_in_browser import EXIT_CLOSED, EXIT_IN_USE, SNAPSHOT_EVERY_MS, _parse, main, run
+from sta_fw.sign_in_browser import (
+    EXIT_CLOSED,
+    EXIT_FAILED,
+    EXIT_IN_USE,
+    SNAPSHOT_EVERY_MS,
+    _parse,
+    main,
+    run,
+)
 
 
 class _FakePage:
-    def __init__(self) -> None:
+    def __init__(self, events: list[str] | None = None) -> None:
         self.visited: list[str] = []
+        self._events = events
 
     def goto(self, url: str, *, wait_until: str) -> None:
         assert wait_until == "commit"
         self.visited.append(url)
+        if self._events is not None:
+            self._events.append(f"goto {url}")
 
 
 class _FakeContext:
     def __init__(self, root: Path, *, open_for: int = 0) -> None:
         self._root = root
         self._open_for = open_for
-        self.pages = [_FakePage()]
+        self.events: list[str] = []
+        self.pages = [_FakePage(self.events)]
+        self.restored: list[list[dict[str, object]]] = []
         self.closed = False
         self.lock_held_while_open: bool | None = None
         self.snapshots = 0
 
+    def add_cookies(self, cookies: list[dict[str, object]]) -> None:
+        self.events.append("add_cookies")
+        self.restored.append(cookies)
+
     def new_page(self) -> _FakePage:
-        page = _FakePage()
+        self.events.append("new_page")
+        page = _FakePage(self.events)
         self.pages.append(page)
         return page
 
@@ -155,3 +174,50 @@ def test_run_keeps_copying_the_cookies_after_a_copy_could_not_be_written(
     assert context.snapshots == 3
     assert snapshot.is_dir()
     assert context.closed is True
+
+
+def test_run_puts_the_snapshot_cookies_back_before_it_opens_the_apps_tabs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = {"name": "kept", "value": "v", "domain": "a.test", "path": "/", "expires": -1}
+    snapshot = profile_folder(tmp_path) / PROFILE_SNAPSHOT_FILENAME
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text(json.dumps({"cookies": [kept]}), encoding="utf-8")
+    context = _FakeContext(tmp_path)
+    monkeypatch.setattr(sign_in_browser, "sync_playwright", lambda: _FakePlaywright(context))
+
+    assert run(tmp_path, ["https://a.test/", "https://b.test/"], None) == EXIT_CLOSED
+
+    assert context.restored == [[kept]]
+    assert context.events == [
+        "add_cookies",
+        "goto https://a.test/",
+        "new_page",
+        "goto https://b.test/",
+    ]
+
+
+def test_run_fails_without_starting_the_browser_when_the_profile_folder_is_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = tmp_path / "real-profile"
+    real.mkdir()
+    root = tmp_path / "sessions"
+    root.mkdir()
+    try:
+        profile_folder(root).symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating a symbolic link needs a privilege this account lacks")
+
+    def _no_playwright() -> object:
+        pytest.fail("the browser must not start on a linked profile folder")
+
+    monkeypatch.setattr(sign_in_browser, "sync_playwright", _no_playwright)
+
+    assert run(root, ["https://a.test/"], None) == EXIT_FAILED
+
+    err = capsys.readouterr().err
+    assert "The sign-in profile folder cannot be used (PathOutsideBaseError)" in err
+    assert str(real) not in err
+    with profile_lock(root) as free:
+        assert free is True

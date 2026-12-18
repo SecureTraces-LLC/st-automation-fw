@@ -14,7 +14,9 @@ that tag.
 - Keep secret values out of git. Set passwords, tokens and API keys through a vault, a protected CI variable,
   the shell that starts the run or the project's git-ignored `.env`.
 - Secret names match `^[A-Z][A-Z0-9_]*$`. Reserved names include `PYTHONPATH`, `LD_PRELOAD`, names beginning
-  with `STA_FW_` and names on the [catalogue child's allowlist](framework.md#catalogue-in-a-child-process).
+  with `STA_FW_`, names on the [catalogue child's allowlist](framework.md#catalogue-in-a-child-process), and the
+  desktop session and browser location variables the notification and sign-in browser children get, so a
+  secret never reaches them under one of those names.
 - A run resolves secrets only for the selected environment's `secrets:` names. It uses a nonempty process
   value first. If that value is unset or empty, it uses a nonempty value from `.env`. It leaves `${...}` literal
   in `.env` so one value cannot pull in another secret.
@@ -49,6 +51,9 @@ that tag.
   `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`), never a secret. Its
   title and text reach PowerShell and `osascript` through two environment variables, so no case or blocker text
   becomes part of a command.
+- The sign-in browser child gets the same, plus the folder variables Playwright needs to find an installed
+  browser (`PROGRAMFILES`, `PROGRAMFILES(X86)`, `PROGRAMW6432`, `HOMEDRIVE`, `PLAYWRIGHT_BROWSERS_PATH`,
+  `XDG_CONFIG_HOME`), never a secret.
 
 Stop signals the run's process tree, including browsers. The process handler reports whether all tracked
 processes ended after a bounded wait. Another termination call can retry survivors.
@@ -214,8 +219,9 @@ session ends, so it is a secret.
 | Rule | Why |
 |---|---|
 | Stored only in `sign-ins/<environment>/<app>-<address hash>.json` in the [session folder](framework.md#session-folder): the work folder by default | The work folder is local and outside git and synced folders; the output folder is shared |
-| Created readable by the current user only (mode `0600` on POSIX; the user's own folder ACL on Windows) | Other accounts on the machine cannot copy the session |
-| Written atomically, never through a link or reparse point; read only from a regular file of at most 20 MB | A planted link cannot redirect the write or the read |
+| Created readable by the current user only (mode `0600` on POSIX; the session folder's ACL on Windows, which is the user's own for the work folder) | Other accounts on the machine cannot copy the session |
+| Written atomically, never through a link or reparse point anywhere below the session folder; read only from a regular file with one name, of at most 20 MB, checked again after it is opened | A planted link or second hard link cannot redirect the write or the read, or put one environment's sign-in in another's place |
+| Deleted after a failed check only while it still holds what the case read | A sign-in another worker saved meanwhile stays |
 | Never published, put in a report or the history database, or backed up | Only this machine's runs can use it |
 | Deleted when it stops working | A dead session is not kept around |
 
@@ -252,9 +258,12 @@ autofill data if the person lets the browser keep them.
   the connection. It closes only the tabs its cases opened.
 - It never starts the browser. A browser started by the run would be one of the run's processes, and the run's
   end would end it with all of the person's tabs.
-- Traces and screenshots of a failed case record those tabs, including cookies and tokens of the person's own
-  sessions on the sites the case visited. They stay in the local work folder like all traces. Review run warns
-  about this when My browser is chosen. Use `traces: all` only when needed.
+- The trace records every tab attached to the run, including a tab the person picked on the connect page even
+  when the case never uses it, with cookies and tokens of the person's own sessions. Traces stay in the local
+  work folder like all traces; use `traces: all` only when needed.
+- A failed step's screenshot shows the case's tab, which can show the person's own account. Like every failure
+  screenshot it is published with the run unless the case is tagged `no_screenshots` or the project sets
+  `screenshots_on_failure: false`. Review run warns about traces and screenshots when My browser is chosen.
 - Nothing from the person's context is saved: no saved sign-in, no storage state file.
 
 ## Cases that wait for a person
@@ -262,10 +271,13 @@ autofill data if the person lets the browser keep them.
 - The framework never solves a captcha, a browser check, a code or a passkey prompt in code. A person finishes it
   in the visible browser. Codes never pass through the dashboard.
 - The waiting files (`waiting/<key>.json`, `.png` and `.answer`) stay in the run's local files folder and are
-  removed when the wait ends. The screenshot can show a sign-in page, so it is never published. The dashboard
-  shows it only to its own loopback origin, behind the [request guard](#dashboard-requests).
+  removed when the wait ends, and by the run's end after a Stop. The screenshot can show a sign-in page, so it is
+  never published, and it is not taken for a case tagged `no_screenshots` or when the project sets
+  `screenshots_on_failure: false`. The dashboard shows it only to its own loopback origin, behind the
+  [request guard](#dashboard-requests).
 - Continue and Fail write only `continue` or `fail` to a file whose name the dashboard builds from a validated
-  16-hex-digit key. The case reads nothing else from that file.
+  16-hex-digit key. Each wait has a random key of its own, so an answer meant for an earlier wait of the same
+  case finds nothing to answer, and the first answer counts. The case reads nothing else from that file.
 
 ## Published runs and History
 

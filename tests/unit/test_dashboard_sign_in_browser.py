@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from sta_fw.browser_modes import PROJECT_SESSIONS_DIRNAME, profile_busy_message
-from sta_fw.config import AppEnvironment, EnvironmentConfig, Project, ProjectSettings
+from sta_fw.config import (
+    BROWSER_LOCATION_VARS,
+    AppEnvironment,
+    EnvironmentConfig,
+    Project,
+    ProjectSettings,
+)
 from sta_fw.dashboard.sign_in_browser import (
     CLOSED_MESSAGE,
     FAILED_MESSAGE,
@@ -16,7 +22,7 @@ from sta_fw.dashboard.sign_in_browser import (
     build_launch,
     resolve_session_root,
 )
-from sta_fw.desktop import BROWSER_LOCATION_VARS, browser_environment, desktop_environment
+from sta_fw.desktop import browser_environment, desktop_environment
 
 
 class _FakeProcess:

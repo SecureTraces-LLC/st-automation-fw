@@ -13,7 +13,7 @@ import pytest
 from sta_fw import cli, setup_checks
 from sta_fw.config import BrowserMode, Project
 from sta_fw.folders import Folders
-from sta_fw.handover import WaitingRequest, waiting_key
+from sta_fw.handover import WaitingRequest, new_waiting_key
 from sta_fw.masking import Masker
 from sta_fw.run_progress import RunSnapshot
 from sta_fw.runner import RunningRun, RunRequest, RunStartError
@@ -402,7 +402,7 @@ class _WaitingRun:
 def _wait(files_dir: Path, case_id: str, variant_id: str, blocker: str) -> WaitingRequest:
     return WaitingRequest.open(
         files_dir,
-        waiting_key(f"{case_id}[{variant_id}]"),
+        new_waiting_key(),
         case_id=case_id,
         variant_id=variant_id,
         case_title="Place an order",

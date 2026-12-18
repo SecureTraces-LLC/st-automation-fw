@@ -55,7 +55,36 @@ CHILD_ENV_ALLOWLIST: tuple[str, ...] = (
     "XDG_DATA_HOME",
 )
 
-_RESERVED_SECRET_NAMES = frozenset({"PYTHONPATH", "LD_PRELOAD", *CHILD_ENV_ALLOWLIST})
+# What a desktop program needs to reach the session's display and message bus.
+DESKTOP_SESSION_VARS = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+)
+
+# Where Playwright looks for Edge, Chrome and its own browsers; folder names only.
+BROWSER_LOCATION_VARS = (
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "HOMEDRIVE",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "XDG_CONFIG_HOME",
+)
+
+# Passed to child processes as they are, so a secret must never take one of these names.
+_RESERVED_SECRET_NAMES = frozenset(
+    {
+        "PYTHONPATH",
+        "LD_PRELOAD",
+        *CHILD_ENV_ALLOWLIST,
+        *DESKTOP_SESSION_VARS,
+        *BROWSER_LOCATION_VARS,
+    }
+)
 
 FRAMEWORK_MARKERS: frozenset[str] = frozenset({"case_id", "ref", "serial", "timeout"})
 

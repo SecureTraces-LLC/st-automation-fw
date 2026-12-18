@@ -17,6 +17,7 @@ from sta_fw.runs import RUN_KEY, RunContext
 from sta_fw.steps import (
     artifact_filename,
     bind_item,
+    may_capture_screenshots,
     record_phase_report,
     reset_item,
     trace_filename,
@@ -554,6 +555,23 @@ def test_screenshot_skipped_when_disabled_or_no_screenshots_tag(tmp_path: Path) 
     assert case_record(disabled_item.as_item()).steps[0].screenshots == []
     assert case_record(tagged_item.as_item()).steps[0].screenshots == []
     assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "tags", "allowed"),
+    [
+        (True, (), True),
+        (False, (), False),
+        (True, ("no_screenshots",), False),
+        (False, ("no_screenshots",), False),
+    ],
+)
+def test_screenshots_may_be_captured_only_when_enabled_and_the_case_is_not_tagged(
+    enabled: bool, tags: tuple[str, ...], allowed: bool
+) -> None:
+    item = _FakeItem(tags=tags).as_item()
+
+    assert may_capture_screenshots(item, enabled=enabled) is allowed
 
 
 def test_failing_screenshot_is_skipped_without_hiding_step_error(tmp_path: Path) -> None:

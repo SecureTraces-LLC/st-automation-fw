@@ -8,9 +8,9 @@ wait ends. They stay in the run's local work folder and are never published.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -27,7 +27,7 @@ from sta_fw.database import connect_readonly, database_path
 from sta_fw.desktop import flash_browser_window, notify
 from sta_fw.files import (
     FileReadError,
-    read_bytes_bounded,
+    read_unlinked_bounded,
     unlinked_file,
     write_bytes_atomic,
     write_inside,
@@ -35,7 +35,7 @@ from sta_fw.files import (
 from sta_fw.markers import CATALOGUE_ENTRY_KEY
 from sta_fw.masking import MASKER_KEY
 from sta_fw.runs import RUN_KEY, is_run_id, run_files_dir
-from sta_fw.steps import item_case_and_variant
+from sta_fw.steps import item_case_and_variant, may_capture_screenshots
 
 type Answer = Literal["continue", "fail"]
 type Notifier = Callable[[str, str], object]
@@ -46,6 +46,7 @@ WAITING_DIRNAME = "waiting"
 PERSON_WAIT_LIMIT = timedelta(minutes=30)
 POLL_MS = 500
 _KEY_RE = re.compile(r"[a-f0-9]{16}")
+_PARTIAL_RE = re.compile(r"\.[a-f0-9]{16}-[^/\\]*\.tmp")
 _MAX_REQUEST_BYTES = 64_000
 _MAX_SCREENSHOT_BYTES = 10_000_000
 _MAX_ANSWER_BYTES = 64
@@ -54,8 +55,10 @@ _REMOVE_ATTEMPTS = 20
 _REMOVE_PAUSE_S = 0.05
 
 
-def waiting_key(nodeid: str) -> str:
-    return hashlib.sha256(nodeid.encode("utf-8")).hexdigest()[:16]
+def new_waiting_key() -> str:
+    """A key of its own for each wait, so an answer meant for an earlier wait of the same case
+    finds nothing to answer."""
+    return secrets.token_hex(8)
 
 
 def _waiting_file(key: str, suffix: str) -> Path:
@@ -102,8 +105,26 @@ class WaitingRequest:
     ) -> WaitingRequest:
         request = cls(files_dir, key)
         request.close()
+        try:
+            request._fill(screenshot, case_id, variant_id, case_title, app, blocker, now)
+        except BaseException:
+            # A screenshot without its description would never be shown or removed.
+            request.close()
+            raise
+        return request
+
+    def _fill(
+        self,
+        screenshot: bytes | None,
+        case_id: str,
+        variant_id: str,
+        case_title: str,
+        app: str,
+        blocker: str,
+        now: datetime | None,
+    ) -> None:
         if screenshot is not None:
-            request._write(".png", screenshot)
+            self._write(".png", screenshot)
         details = {
             "case_id": case_id,
             "variant_id": variant_id,
@@ -114,8 +135,7 @@ class WaitingRequest:
             "screenshot": screenshot is not None,
         }
         # Written last: once it exists, the dashboard shows the case and may answer.
-        request._write(".json", json.dumps(details).encode("utf-8"))
-        return request
+        self._write(".json", json.dumps(details).encode("utf-8"))
 
     def _write(self, suffix: str, data: bytes) -> None:
         target = self.files_dir / _waiting_file(self.key, suffix)
@@ -146,8 +166,7 @@ def _remove(path: Path, files_dir: Path) -> None:
 
 def _read(files_dir: Path, key: str, suffix: str, max_bytes: int) -> bytes | None:
     try:
-        path = unlinked_file(files_dir, _waiting_file(key, suffix))
-        return read_bytes_bounded(path, max_bytes=max_bytes)
+        return read_unlinked_bounded(files_dir, _waiting_file(key, suffix), max_bytes=max_bytes)
     except OSError, FileReadError, ValueError:
         return None
 
@@ -162,16 +181,45 @@ def read_answer(files_dir: Path, key: str) -> Answer | None:
     return None
 
 
+def _create_new(path: Path, data: bytes) -> None:
+    try:
+        with path.open("xb") as stream:
+            stream.write(data)
+    except FileExistsError:
+        raise
+    except BaseException:
+        # An empty or partial answer would block every later one.
+        path.unlink(missing_ok=True)
+        raise
+
+
 def write_answer(files_dir: Path, key: str, answer: Answer) -> bool:
-    """Answers a waiting case; False when it no longer waits or the answer cannot be written."""
+    """Answers a waiting case; False when it no longer waits, was already answered (the first
+    answer counts, say from another dashboard tab), or the answer cannot be written."""
     if answer not in _ANSWERS or _read(files_dir, key, ".json", _MAX_REQUEST_BYTES) is None:
         return False
     target = files_dir / _waiting_file(key, ".answer")
     try:
-        write_inside(target, files_dir, lambda path: write_bytes_atomic(path, answer.encode()))
+        write_inside(target, files_dir, lambda path: _create_new(path, answer.encode()))
     except OSError:
         return False
     return True
+
+
+def clear_waiting(files_dir: Path) -> None:
+    """Removes every wait's files of a run, for a run that ended without its cases closing
+    them (a Stop)."""
+    try:
+        names = [entry.name for entry in (files_dir / WAITING_DIRNAME).iterdir()]
+    except OSError:
+        return
+    for name in names:
+        key, dot, suffix = name.partition(".")
+        if dot and _KEY_RE.fullmatch(key) is not None and suffix in ("json", "png", "answer"):
+            _remove(files_dir / _waiting_file(key, f".{suffix}"), files_dir)
+        elif _PARTIAL_RE.fullmatch(name) is not None:
+            # A write that a Stop cut short, before its rename (see files.write_bytes_atomic).
+            _remove(files_dir / WAITING_DIRNAME / name, files_dir)
 
 
 def read_screenshot(files_dir: Path, key: str) -> bytes | None:
@@ -268,6 +316,7 @@ class CaseLink:
     person_present: bool = False
     project_name: str = ""
     flash_window: bool = False
+    screenshots_on_failure: bool = True
 
     @property
     def files_dir(self) -> Path | None:
@@ -301,13 +350,14 @@ def _waiting_files(
         yield None
         return
     screenshot: bytes | None = None
-    with contextlib.suppress(PlaywrightError):
-        screenshot = page.screenshot()
+    if may_capture_screenshots(link.item, enabled=link.screenshots_on_failure):
+        with contextlib.suppress(PlaywrightError):
+            screenshot = page.screenshot()
     case_id, variant_id, title = link.identity()
     try:
         request = WaitingRequest.open(
             files_dir,
-            waiting_key(link.item.nodeid),
+            new_waiting_key(),
             case_id=link.mask(case_id),
             variant_id=link.mask(variant_id),
             case_title=link.mask(title),

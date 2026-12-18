@@ -16,7 +16,8 @@ import pytest
 
 from sta_fw.files import (
     FileReadError,
-    read_bytes_bounded,
+    check_unlinked_path,
+    read_unlinked_bounded,
     unlinked_file,
     write_bytes_atomic,
     write_inside,
@@ -44,26 +45,32 @@ class SavedSignIns:
     def read(self, app: str, address: str | None) -> bytes | None:
         """The app's saved sign-in, or None when there is none that can be read safely."""
         try:
-            path = unlinked_file(self.work, self._relative(app, address))
-            return read_bytes_bounded(path, max_bytes=MAX_SAVED_SIGN_IN_BYTES)
+            return read_unlinked_bounded(
+                self.work, self._relative(app, address), max_bytes=MAX_SAVED_SIGN_IN_BYTES
+            )
         except OSError, FileReadError:
             return None
 
     def save(self, app: str, address: str | None, state: bytes) -> bool:
         """Saves the app's sign-in, readable by this user only; False when it could not be."""
+        target = self.work / self._relative(app, address)
         try:
-            write_inside(
-                self.work / self._relative(app, address),
-                self.work,
-                lambda path: write_bytes_atomic(path, state),
-            )
+            # No link anywhere below the session folder, so one environment's sign-in cannot
+            # land on another's.
+            check_unlinked_path(self.work, target)
+            write_inside(target, self.work, lambda path: write_bytes_atomic(path, state))
         except OSError:
             return False
         return True
 
-    def forget(self, app: str, address: str | None) -> None:
+    def forget(self, app: str, address: str | None, *, only: bytes | None = None) -> None:
+        """Deletes the app's saved sign-in; with `only`, only while it still holds those bytes,
+        so a sign-in another worker saved meanwhile stays."""
+        relative = self._relative(app, address)
         with contextlib.suppress(OSError):
-            unlinked_file(self.work, self._relative(app, address)).unlink()
+            if only is not None and self.read(app, address) != only:
+                return
+            unlinked_file(self.work, relative).unlink()
 
 
 def configure_saved_sign_ins(config: pytest.Config, work: Path, environment: str) -> None:

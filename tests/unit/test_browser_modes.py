@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,10 +20,13 @@ from sta_fw.browser_modes import (
     PROFILE_STATE_FILENAME,
     PROJECT_SESSIONS_DIRNAME,
     BrowserModeError,
+    SessionFolderError,
+    _inside,
+    checked_profile_folder,
     export_profile_state,
     extension_headers,
     extension_url,
-    merge_states,
+    missing_cookies,
     mode_parallel_limit,
     mode_shows_browser,
     my_browser_connect_failed,
@@ -34,22 +39,31 @@ from sta_fw.browser_modes import (
     profile_lock,
     profile_snapshot,
     read_storage_state,
+    restore_profile_cookies,
     runs_one_shown_case,
     session_root,
 )
-from sta_fw.config import BrowserMode, MyBrowserChannel
+from sta_fw.config import BrowserMode, MyBrowserChannel, SessionFolder
+from sta_fw.files import PathOutsideBaseError
+from sta_fw.folders import Folders
+from sta_fw.saved_sign_ins import SIGN_INS_DIRNAME
 
 _STATE: dict[str, object] = {"cookies": [{"name": "session", "value": "abc"}], "origins": []}
 
 
 class _FakePage:
-    def __init__(self, failing: set[str]) -> None:
+    def __init__(self, failing: set[str], events: list[str]) -> None:
         self._failing = failing
+        self._events = events
         self.visited: list[str] = []
         self.goto_options: list[tuple[str, int]] = []
+        self.on_goto: Callable[[str], None] | None = None
 
     def goto(self, url: str, *, wait_until: str, timeout: int) -> None:
+        self._events.append(f"goto {url}")
         self.visited.append(url)
+        if self.on_goto is not None:
+            self.on_goto(url)
         self.goto_options.append((wait_until, timeout))
         if url in self._failing:
             raise PlaywrightError("net::ERR_CONNECTION_REFUSED")
@@ -58,17 +72,32 @@ class _FakePage:
 class _FakeContext:
     def __init__(self, *, state_error: Exception | None, failing: set[str]) -> None:
         self._state_error = state_error
-        self.page = _FakePage(failing)
+        self.events: list[str] = []
+        self.page = _FakePage(failing, self.events)
         self.closed = False
         self.state_calls: list[bool] = []
+        self.cookie_list: list[dict[str, object]] = []
+        self.live_cookies = False
+        self.added: list[list[dict[str, object]]] = []
+
+    def cookies(self) -> list[dict[str, object]]:
+        return self.cookie_list
+
+    def add_cookies(self, cookies: list[dict[str, object]]) -> None:
+        self.events.append("add_cookies")
+        self.added.append(cookies)
+        self.cookie_list = [*self.cookie_list, *cookies]
 
     def new_page(self) -> _FakePage:
+        self.events.append("new_page")
         return self.page
 
     def storage_state(self, *, indexed_db: bool) -> dict[str, object]:
         self.state_calls.append(indexed_db)
         if self._state_error is not None:
             raise self._state_error
+        if self.live_cookies:
+            return {"cookies": self.cookie_list, "origins": []}
         return _STATE
 
     def close(self) -> None:
@@ -80,11 +109,13 @@ class _FakeChromium:
         self._context = context
         self._launch_error = launch_error
         self.launches: list[tuple[str, str | None, bool]] = []
+        self.script_flags: list[bool] = []
 
     def launch_persistent_context(
-        self, user_data_dir: str, *, channel: str | None, headless: bool
+        self, user_data_dir: str, *, channel: str | None, headless: bool, java_script_enabled: bool
     ) -> _FakeContext:
         self.launches.append((user_data_dir, channel, headless))
+        self.script_flags.append(java_script_enabled)
         if self._launch_error is not None:
             raise self._launch_error
         return self._context
@@ -183,7 +214,9 @@ def test_export_refuses_while_the_profile_lock_is_held(tmp_path: Path) -> None:
     assert not (tmp_path / "run").exists()
 
 
-def test_export_opens_each_http_origin_once_and_writes_the_state(tmp_path: Path) -> None:
+def test_export_opens_each_distinct_http_address_once_and_writes_the_state(
+    tmp_path: Path,
+) -> None:
     root = _profile_root(tmp_path)
     files_dir = tmp_path / "run"
     pw = _FakePlaywright()
@@ -205,7 +238,12 @@ def test_export_opens_each_http_origin_once_and_writes_the_state(tmp_path: Path)
 
     assert target == files_dir / PROFILE_STATE_FILENAME
     assert pw.chromium.launches == [(str(profile_folder(root)), "msedge", True)]
-    assert pw.context.page.visited == ["http://wms.test:8080/", "https://shop.test/"]
+    assert pw.context.page.visited == [
+        "http://wms.test:8080/app/",
+        "https://shop.test",
+        "https://shop.test/home?tab=1",
+        "https://shop.test/orders",
+    ]
     assert {wait for wait, _ in pw.context.page.goto_options} == {"domcontentloaded"}
     assert pw.context.state_calls == [True]
     assert json.loads(target.read_text(encoding="utf-8")) == _STATE
@@ -284,27 +322,107 @@ def test_only_my_browser_runs_one_shown_case_at_a_time(
     assert mode_shows_browser(mode, True) is True
 
 
+def _symlink(link: Path, target: Path, *, folder: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=folder)
+    except OSError:
+        pytest.skip("creating a symbolic link needs a privilege this account lacks")
+
+
+def _folders(tmp_path: Path) -> Folders:
+    output = tmp_path / "output"
+    return Folders(output, output / "Demo", tmp_path / "work")
+
+
 def test_project_session_folder_ignores_itself_in_git_once(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
-    work = tmp_path / "work"
+    folders = _folders(tmp_path)
 
-    root = prepare_session_root(project, work, "project")
+    root = prepare_session_root(project, folders, "project")
     ignore = root / ".gitignore"
     first = ignore.read_text(encoding="utf-8")
-    ignore.write_text("*\n!keep.txt\n", encoding="utf-8")
-    again = prepare_session_root(project, work, "project")
+    again = prepare_session_root(project, folders, "project")
 
     assert root == again == project / PROJECT_SESSIONS_DIRNAME
     assert first == "*\n"
-    assert ignore.read_text(encoding="utf-8") == "*\n!keep.txt\n"
+    assert ignore.read_text(encoding="utf-8") == "*\n"
+
+
+@pytest.mark.parametrize("content", ["*\n!keep.txt\n", "", "*", "*\r\n", "x" * 100])
+def test_a_gitignore_with_other_content_is_rewritten_to_ignore_everything(
+    tmp_path: Path, content: str
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    root = prepare_session_root(project, _folders(tmp_path), "project")
+    (root / ".gitignore").write_text(content, encoding="utf-8")
+
+    prepare_session_root(project, _folders(tmp_path), "project")
+
+    assert (root / ".gitignore").read_bytes() == b"*\n"
+
+
+def test_an_exact_gitignore_is_not_written_again(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    root = prepare_session_root(project, _folders(tmp_path), "project")
+    ignore = root / ".gitignore"
+    os.utime(ignore, ns=(1_000_000_000, 1_000_000_000))
+
+    prepare_session_root(project, _folders(tmp_path), "project")
+
+    assert ignore.stat().st_mtime_ns == 1_000_000_000
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_a_new_project_session_folder_is_readable_by_this_user_only(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+
+    root = prepare_session_root(project, _folders(tmp_path), "project")
+
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("inside", ["output_root", "output"])
+def test_a_project_session_folder_inside_the_output_folder_is_refused(
+    tmp_path: Path, inside: str
+) -> None:
+    folders = _folders(tmp_path)
+    project = (folders.output_root if inside == "output_root" else folders.output) / "project"
+    project.mkdir(parents=True)
+
+    with pytest.raises(SessionFolderError, match="must not be inside the output folder"):
+        prepare_session_root(project, folders, "project")
+
+    assert not (project / PROJECT_SESSIONS_DIRNAME).exists()
+
+
+@pytest.mark.parametrize("inner", [PROFILE_DIRNAME, SIGN_INS_DIRNAME])
+@pytest.mark.parametrize("session_folder", ["project", "work"])
+def test_a_linked_profile_or_sign_ins_folder_is_refused(
+    tmp_path: Path, inner: str, session_folder: SessionFolder
+) -> None:
+    project = tmp_path / "project"
+    folders = _folders(tmp_path)
+    root = session_root(project, folders.work, session_folder)
+    root.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _symlink(root / inner, outside, folder=True)
+
+    with pytest.raises(PathOutsideBaseError, match="link or reparse point"):
+        prepare_session_root(project, folders, session_folder)
+
+    assert list(outside.iterdir()) == []
 
 
 def test_work_session_folder_gets_no_gitignore(tmp_path: Path) -> None:
-    work = tmp_path / "work"
+    folders = _folders(tmp_path)
 
-    assert prepare_session_root(tmp_path / "project", work, "work") == work
-    assert not work.exists()
+    assert prepare_session_root(tmp_path / "project", folders, "work") == folders.work
+    assert not folders.work.exists()
 
 
 def test_project_session_folder_linked_outside_is_refused(tmp_path: Path) -> None:
@@ -314,8 +432,8 @@ def test_project_session_folder_linked_outside_is_refused(tmp_path: Path) -> Non
     outside.mkdir()
     (project / PROJECT_SESSIONS_DIRNAME).symlink_to(outside, target_is_directory=True)
 
-    with pytest.raises(OSError, match="leaves the allowed folder"):
-        prepare_session_root(project, tmp_path / "work", "project")
+    with pytest.raises(PathOutsideBaseError, match="link or reparse point"):
+        prepare_session_root(project, _folders(tmp_path), "project")
 
     assert list(outside.iterdir()) == []
 
@@ -350,42 +468,208 @@ def test_snapshot_refuses_a_link_out_of_the_profile(tmp_path: Path) -> None:
     assert outside.read_bytes() == b"outside"
 
 
-def test_merge_adds_only_live_snapshot_cookies_and_keeps_the_fresh_origins() -> None:
-    fresh_origins = [{"origin": "https://shop.test", "localStorage": []}]
-    fresh: dict[str, object] = {
-        "cookies": [_cookie("kept", value="fresh")],
-        "origins": fresh_origins,
-    }
+def _partitioned(name: str, key: str | None) -> dict[str, object]:
+    cookie = _cookie(name)
+    if key is not None:
+        cookie["partitionKey"] = key
+    return cookie
+
+
+def test_cookies_that_differ_only_in_partition_key_are_different_cookies() -> None:
     snapshot: dict[str, object] = {
         "cookies": [
-            _cookie("kept", value="old"),
-            _cookie("session"),
-            _cookie("lasting", expires=2_000.0),
-            _cookie("expired", expires=500.0),
-        ],
-        "origins": [{"origin": "https://old.test", "localStorage": [{"name": "a", "value": "b"}]}],
+            _partitioned("id", None),
+            _partitioned("id", "https://a.test"),
+            _partitioned("id", "https://b.test"),
+        ]
     }
 
-    merged = merge_states(fresh, snapshot, now=1_000.0)
-
-    assert merged == {
-        "cookies": [
-            _cookie("kept", value="fresh"),
-            _cookie("session"),
-            _cookie("lasting", expires=2_000.0),
-        ],
-        "origins": fresh_origins,
-    }
+    assert missing_cookies([_partitioned("id", "https://a.test")], snapshot) == [
+        _partitioned("id", None),
+        _partitioned("id", "https://b.test"),
+    ]
+    assert missing_cookies([], snapshot, now=1_000.0) == snapshot["cookies"]
 
 
-def test_export_adds_the_session_cookies_the_sign_in_browser_kept(tmp_path: Path) -> None:
+def test_a_malformed_partition_key_does_not_break_the_comparison() -> None:
+    odd = _cookie("id")
+    odd["partitionKey"] = {"topLevelSite": "https://a.test", "hasCrossSiteAncestor": False}
+    same = {**odd, "partitionKey": dict(cast(dict[str, object], odd["partitionKey"]))}
+    other = {**odd, "partitionKey": {"topLevelSite": "https://b.test"}}
+
+    assert missing_cookies([same], {"cookies": [odd, other]}) == [other]
+
+
+def test_cookies_that_differ_only_in_the_cross_site_ancestor_flag_are_different() -> None:
+    plain = _cookie("id")
+    flagged = {**plain, "_crHasCrossSiteAncestor": True}
+
+    assert missing_cookies([plain], {"cookies": [plain, flagged]}) == [flagged]
+
+
+def test_restoring_adds_only_the_live_snapshot_cookies_the_profile_lacks(tmp_path: Path) -> None:
+    root = _profile_root(tmp_path)
+    _snapshot(
+        _CookieContext([_cookie("kept"), _cookie("session"), _cookie("old", expires=1.0)]), root
+    )
+    context = _FakeContext(state_error=None, failing=set())
+    context.cookie_list = [_cookie("kept", value="fresh")]
+
+    restore_profile_cookies(cast(BrowserContext, context), root)
+
+    assert context.added == [[_cookie("session")]]
+    assert context.cookie_list == [_cookie("kept", value="fresh"), _cookie("session")]
+
+
+def test_restoring_adds_nothing_when_the_profile_has_every_cookie(tmp_path: Path) -> None:
     root = _profile_root(tmp_path)
     _snapshot(_CookieContext([_cookie("session")]), root)
+    context = _FakeContext(state_error=None, failing=set())
+    context.cookie_list = [_cookie("session")]
 
-    target = _export(_FakePlaywright(), root, ["https://shop.test/"], tmp_path / "run")
+    restore_profile_cookies(cast(BrowserContext, context), root)
+
+    assert context.added == []
+
+
+def test_restoring_without_a_snapshot_does_nothing(tmp_path: Path) -> None:
+    context = _FakeContext(state_error=None, failing=set())
+
+    restore_profile_cookies(cast(BrowserContext, context), _profile_root(tmp_path))
+
+    assert context.events == []
+    assert context.added == []
+
+
+def test_one_cookie_the_browser_refuses_does_not_keep_the_others_out(tmp_path: Path) -> None:
+    root = _profile_root(tmp_path)
+    _snapshot(_CookieContext([_cookie("a"), _cookie("bad"), _cookie("c")]), root)
+    context = _FakeContext(state_error=None, failing=set())
+    added: list[object] = []
+
+    def _add(cookies: list[dict[str, object]]) -> None:
+        if cookies[0]["name"] == "bad":
+            raise PlaywrightError("Invalid cookie fields")
+        added.extend(cookies)
+
+    context.add_cookies = _add  # type: ignore[method-assign]
+
+    restore_profile_cookies(cast(BrowserContext, context), root)
+
+    assert added == [_cookie("a"), _cookie("c")]
+
+
+def test_export_copies_the_state_after_the_visit_so_a_deleted_cookie_stays_deleted(
+    tmp_path: Path,
+) -> None:
+    root = _profile_root(tmp_path)
+    _snapshot(_CookieContext([_cookie("session"), _cookie("other")]), root)
+    pw = _FakePlaywright()
+    pw.context.live_cookies = True
+
+    def _app_deletes_it(_url: str) -> None:
+        pw.context.cookie_list = [c for c in pw.context.cookie_list if c["name"] != "session"]
+
+    pw.context.page.on_goto = _app_deletes_it
+
+    target = _export(pw, root, ["https://shop.test/"], tmp_path / "run")
+
+    assert json.loads(target.read_text(encoding="utf-8"))["cookies"] == [_cookie("other")]
+
+
+def test_export_opens_the_profile_without_javascript(tmp_path: Path) -> None:
+    pw = _FakePlaywright()
+
+    _export(pw, _profile_root(tmp_path), ["https://shop.test/"], tmp_path / "run")
+
+    assert pw.chromium.script_flags == [False]
+
+
+def test_export_opens_two_addresses_of_one_origin(tmp_path: Path) -> None:
+    pw = _FakePlaywright()
+
+    _export(
+        pw,
+        _profile_root(tmp_path),
+        ["https://shop.test/b", "https://shop.test/a", "https://shop.test/a"],
+        tmp_path / "run",
+    )
+
+    assert pw.context.page.visited == ["https://shop.test/a", "https://shop.test/b"]
+
+
+def test_a_folder_under_another_spelling_of_the_output_folder_is_inside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "real"
+    (real / "output").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    _symlink(alias, real, folder=True)
+    monkeypatch.setattr(browser_modes, "is_same_or_inside", lambda *_args: False)
+
+    assert _inside(alias / "output" / "project" / ".sessions", real / "output") is True
+    assert _inside(tmp_path / "elsewhere" / ".sessions", real / "output") is False
+
+
+def test_export_restores_the_cookies_before_it_opens_any_page(tmp_path: Path) -> None:
+    root = _profile_root(tmp_path)
+    _snapshot(_CookieContext([_cookie("session")]), root)
+    pw = _FakePlaywright()
+
+    _export(pw, root, ["https://shop.test/app"], tmp_path / "run")
+
+    assert pw.context.events == ["add_cookies", "new_page", "goto https://shop.test/app"]
+    assert pw.context.page.visited == ["https://shop.test/app"]
+
+
+def test_export_refuses_a_linked_profile_folder(tmp_path: Path) -> None:
+    real = tmp_path / "real-profile"
+    real.mkdir()
+    root = tmp_path / "sessions"
+    root.mkdir()
+    _symlink(profile_folder(root), real, folder=True)
+    pw = _FakePlaywright()
+
+    with pytest.raises(PathOutsideBaseError, match="link or reparse point"):
+        _export(pw, root, ["https://shop.test/"], tmp_path / "run")
+
+    assert pw.chromium.launches == []
+
+
+def test_the_checked_profile_folder_is_created_for_this_user_only(tmp_path: Path) -> None:
+    profile = checked_profile_folder(tmp_path)
+
+    assert profile == profile_folder(tmp_path)
+    assert profile.is_dir()
+    assert checked_profile_folder(tmp_path) == profile
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_a_new_profile_folder_is_readable_by_this_user_only(tmp_path: Path) -> None:
+    assert stat.S_IMODE(checked_profile_folder(tmp_path).stat().st_mode) == 0o700
+
+
+def test_a_linked_profile_folder_is_refused(tmp_path: Path) -> None:
+    real = tmp_path / "real-profile"
+    real.mkdir()
+    root = tmp_path / "sessions"
+    root.mkdir()
+    _symlink(profile_folder(root), real, folder=True)
+
+    with pytest.raises(PathOutsideBaseError, match="link or reparse point"):
+        checked_profile_folder(root)
+
+
+def test_export_puts_the_sign_in_browsers_session_cookies_into_the_copy(tmp_path: Path) -> None:
+    root = _profile_root(tmp_path)
+    _snapshot(_CookieContext([_cookie("session")]), root)
+    pw = _FakePlaywright()
+    pw.context.live_cookies = True
+
+    target = _export(pw, root, ["https://shop.test/"], tmp_path / "run")
 
     state = json.loads(target.read_text(encoding="utf-8"))
-    assert state["cookies"] == [{"name": "session", "value": "abc"}, _cookie("session")]
+    assert state["cookies"] == [_cookie("session")]
 
 
 def test_export_ignores_a_snapshot_reached_through_a_link(tmp_path: Path) -> None:

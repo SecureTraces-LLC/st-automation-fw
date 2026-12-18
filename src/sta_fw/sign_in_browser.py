@@ -17,10 +17,11 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from sta_fw.browser_modes import (
-    profile_folder,
+    checked_profile_folder,
     profile_in_use_message,
     profile_lock,
     profile_snapshot,
+    restore_profile_cookies,
 )
 
 EXIT_CLOSED = 0
@@ -60,8 +61,13 @@ def run(root: Path, urls: Sequence[str], channel: str | None) -> int:
         if not locked:
             print(profile_in_use_message(), file=sys.stderr)
             return EXIT_IN_USE
-        profile = profile_folder(root)
-        profile.mkdir(parents=True, exist_ok=True)
+        try:
+            profile = checked_profile_folder(root)
+        except OSError as exc:
+            print(
+                f"The sign-in profile folder cannot be used ({type(exc).__name__})", file=sys.stderr
+            )
+            return EXIT_FAILED
         with sync_playwright() as pw:
             try:
                 context = pw.chromium.launch_persistent_context(
@@ -71,6 +77,7 @@ def run(root: Path, urls: Sequence[str], channel: str | None) -> int:
                 print(f"The sign-in browser could not start: {exc.message}", file=sys.stderr)
                 return EXIT_FAILED
             try:
+                restore_profile_cookies(context, root)
                 pages = list(context.pages)
                 for index, url in enumerate(urls):
                     page = pages[index] if index < len(pages) else context.new_page()

@@ -51,7 +51,8 @@ and opens it in the browser by default.
 | `--port N` | Uses port 1024 to 65535. The default, `0`, picks a free port. |
 | `--no-browser` | Prints the address and runs the server without opening a browser window. |
 
-The five dashboard pages are Setup, Cases, Run, History and Insights.
+The dashboard pages are Setup, Cases, Run, History and Insights. **Switch project** opens another client project
+when the dashboard was started by a project's launcher.
 
 ### Sign-ins that need a person
 
@@ -250,6 +251,7 @@ st-automation-fw/
 │   ├── config.py             # automation.yaml and environment files
 │   ├── dashboard/            # request guard and one module per NiceGUI page
 │   │   ├── sources.py        # shared page checks
+│   │   ├── project_switch.py # folder list and launcher hand-off for Switch project
 │   │   └── display.py        # shared formatting
 │   ├── database.py           # SQLite history, connections and schema upgrades
 │   ├── desktop.py            # whether a browser window can show, and desktop notifications

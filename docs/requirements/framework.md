@@ -799,6 +799,34 @@ deletion or restore a run folder from an interrupted cleanup.
   A database file with a second name or a link counts as a work folder problem, so History and Insights never
   read it.
 
+### Switch project
+
+"Switch project" opens another client project on the same computer. The running dashboard never loads another
+project's cases, because each project pins its own framework version in its `uv.lock`. It hands the folder to
+the [launcher](#launchers) that started it and closes; the launcher then starts the chosen project's launcher.
+
+- Without `STA_FW_SWITCH_FILE` (a dashboard started by hand), the page explains that switching needs the
+  launcher and offers no folder controls.
+- The folder list opens on the folder that holds the current project. A "Folder path" field takes any path,
+  with `~` for the home folder, and "Up one folder" moves up. The list shows test projects first, then other
+  folders, each in name order. It hides dot folders, names that are not valid UTF-8 and, on Windows, hidden and
+  system folders. It shows at most 500 folders and says so when it cuts the list.
+- A test project is a folder with `automation.yaml`. Choosing one reads only its `automation.yaml`, with the safe
+  YAML loader. Opening it needs this system's launcher (`start.cmd` or `start.sh`) and readable settings, and
+  it must not be the open project. On Linux and macOS a path with a line break is refused. On Windows a network
+  path that begins with `\\`, such as a network share, is refused, because `cmd.exe` cannot start the launcher
+  there; the page asks for a drive-letter path.
+- The confirmation shows the project name and path and says that opening a project runs its code on this
+  computer. "Open project" is refused while a run this dashboard started is going or starting, while a Setup
+  install is running, and once the dashboard is closing.
+- "Open project" checks the folder again. In one step with no wait, it refuses new runs, writes the path to the
+  switch file (UTF-8 with CRLF on Windows, the file-system bytes with LF elsewhere) and schedules the close on
+  the event loop about a second later, so the close happens even if the page goes away. If the write fails,
+  runs are allowed again and the page says to start the other project's launcher. Closing backs up the history
+  as for any close.
+- While a lookup runs, the page marks its buttons `aria-disabled` instead of disabling them, so keyboard focus
+  stays. Opening a folder from the list moves focus to the Folders heading, because the list is rebuilt.
+
 ### Setup checks
 
 Setup shows the output and work folders. "Open output folder" and "Open work folder" open only existing folders.
@@ -1037,7 +1065,19 @@ offline and a suite.
   lockfile stops the launcher with uv's message.
 - It checks headless Chromium. On probe code 3, it runs `uv run --locked playwright install chromium`. Other
   nonzero probe codes stop the launcher with that code.
-- It starts the dashboard.
+- It starts the dashboard with `STA_FW_SWITCH_FILE` naming a switch file in the user's temporary folder. On
+  Linux and macOS, `mktemp` creates it empty under `TMPDIR` or `/tmp`; if that fails, the launcher says so and
+  starts the dashboard without switching. On Windows it is a new name under `%TEMP%`, which the dashboard
+  creates only when switching. After the dashboard exits, the launcher reads one line from it and deletes it. When the line names a folder with this system's launcher, it starts that
+  launcher in the same window, so the chosen project syncs its own `uv.lock` and opens its own dashboard.
+  Otherwise it exits with the dashboard's exit code. `start.cmd` reads the line under code page 65001 and
+  restores the previous code page, so any folder name passes intact. It starts the next launcher without
+  `endlocal`, because a window with delayed expansion would strip `!` and `^` from the path.
+- `start.sh` waits for the dashboard in the foreground, so Ctrl+C and a closed terminal reach the dashboard as
+  before. It removes the switch file on exit and after SIGINT, SIGHUP or SIGTERM, each of which takes effect
+  when the dashboard has closed (exit codes 130, 129 and 143). A SIGTERM sent to the launcher alone therefore
+  waits for the dashboard: forwarding it would need the dashboard in the background, where `sh` makes it
+  ignore Ctrl+C.
 
 ## Example project
 

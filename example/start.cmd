@@ -36,8 +36,23 @@ call "%UV_EXE%" run --locked playwright install chromium
 if errorlevel 1 exit /b %errorlevel%
 
 :dashboard
+set "STA_FW_SWITCH_FILE=%TEMP%\sta-fw-switch-%RANDOM%%RANDOM%.txt"
+if exist "%STA_FW_SWITCH_FILE%" del /f /q "%STA_FW_SWITCH_FILE%"
 call "%UV_EXE%" run --locked sta-fw dashboard
-exit /b %errorlevel%
+set "DASHBOARD_EXIT=%errorlevel%"
+if not exist "%STA_FW_SWITCH_FILE%" exit /b %DASHBOARD_EXIT%
+set "SWITCH_TO="
+set "LAUNCHER_CP="
+for /f "tokens=2 delims=:." %%C in ('"%SystemRoot%\System32\chcp.com"') do set "LAUNCHER_CP=%%C"
+"%SystemRoot%\System32\chcp.com" 65001 >nul
+set /p "SWITCH_TO=" < "%STA_FW_SWITCH_FILE%"
+if defined LAUNCHER_CP "%SystemRoot%\System32\chcp.com" %LAUNCHER_CP% >nul
+del /f /q "%STA_FW_SWITCH_FILE%"
+set "STA_FW_SWITCH_FILE="
+if not defined SWITCH_TO exit /b %DASHBOARD_EXIT%
+if not exist "%SWITCH_TO%\start.cmd" exit /b %DASHBOARD_EXIT%
+rem Without endlocal: a window started with delayed expansion would strip ! and ^ from the path.
+"%SWITCH_TO%\start.cmd"
 
 :offer_uv
 set "ANSWER="

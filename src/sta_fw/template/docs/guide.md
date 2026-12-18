@@ -387,6 +387,7 @@ Projects disable pytest's cache, so `--lf` is unavailable. To rerun failed cases
 | Run | Follow case and step progress. Stop a run started by this dashboard if needed. |
 | History | Open a finished run's reports and local traces. |
 | Insights | Inspect pass rates and drill into cases by area, workflow, app, tag or reference. |
+| Switch project | Open another test project on this computer with its own launcher. Needs a dashboard started by `start.cmd` or `start.sh`. |
 
 ## Results
 

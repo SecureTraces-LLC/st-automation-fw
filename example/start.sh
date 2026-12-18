@@ -103,4 +103,25 @@ case $probe_status in
     *) exit "$probe_status" ;;
 esac
 
-exec "$uv_path" run --locked sta-fw dashboard
+if ! switch_file=$(command -p mktemp "${TMPDIR:-/tmp}/sta-fw-switch.XXXXXX"); then
+    printf '%s\n' 'Could not create a temporary file, so this dashboard cannot switch projects.' >&2
+    exec "$uv_path" run --locked sta-fw dashboard
+fi
+# The shell runs these after the dashboard exits, so the file never outlives the launcher.
+trap 'command -p rm -f "$switch_file"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+STA_FW_SWITCH_FILE=$switch_file "$uv_path" run --locked sta-fw dashboard
+dashboard_status=$?
+switch_to=
+if [ -s "$switch_file" ]; then
+    IFS= read -r switch_to < "$switch_file"
+fi
+command -p rm -f "$switch_file"
+trap - EXIT HUP INT TERM
+if [ -n "$switch_to" ] && [ -f "$switch_to/start.sh" ]; then
+    sh_path=$(command -p -v sh) || exit 1
+    exec "$sh_path" "$switch_to/start.sh"
+fi
+exit "$dashboard_status"

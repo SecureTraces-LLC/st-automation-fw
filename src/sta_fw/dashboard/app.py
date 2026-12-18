@@ -35,6 +35,7 @@ from sta_fw.dashboard.run_store import RUNS, stop_started_runs
 from sta_fw.dashboard.setup_page import FolderOpener, render_setup_page
 from sta_fw.dashboard.sources import DASHBOARD_TITLE, load_configuration, work_folder_problem
 from sta_fw.dashboard.styles import DASHBOARD_CSS
+from sta_fw.dashboard.switch_page import render_switch_page
 from sta_fw.dashboard.waiting_notice import render_waiting_notice
 from sta_fw.database import DatabaseError, database_path
 from sta_fw.desktop import desktop_environment
@@ -55,6 +56,7 @@ _NAV_LINKS = (
     ("Run", "/run", "run"),
     ("History", "/history", "history"),
     ("Insights", "/insights", "insights"),
+    ("Switch project", "/switch-project", "switch"),
 )
 
 
@@ -328,6 +330,10 @@ def build_dashboard(
     @ui.page("/insights")
     def insights() -> None:
         render_insights_page(project_root, render_shell)
+
+    @ui.page("/switch-project")
+    def switch_project() -> None:
+        render_switch_page(project_root, render_shell)
 
 
 def _close_on_hangup(_signum: int, _frame: object) -> None:

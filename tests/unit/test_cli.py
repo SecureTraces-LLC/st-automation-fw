@@ -11,7 +11,7 @@ from typing import cast
 import pytest
 
 from sta_fw import cli, setup_checks
-from sta_fw.config import Project
+from sta_fw.config import BrowserMode, Project
 from sta_fw.folders import Folders
 from sta_fw.handover import WaitingRequest, waiting_key
 from sta_fw.masking import Masker
@@ -347,6 +347,49 @@ def test_run_refuses_both_browser_flags_together(
 
     assert exit_info.value.code == 2
     assert "not allowed with argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([], None),
+        (["--browser-mode", "clean"], "clean"),
+        (["--browser-mode", "sign_in_profile"], "sign_in_profile"),
+        (["--browser-mode", "my_browser"], "my_browser"),
+    ],
+    ids=["default", "clean", "sign-in-profile", "my-browser"],
+)
+def test_run_passes_the_browser_mode_to_the_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    expected: BrowserMode | None,
+) -> None:
+    [request] = _run_with(tmp_path, monkeypatch, flags)
+
+    assert request.browser_mode == expected
+
+
+def test_run_refuses_an_unknown_browser_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        _run_with(tmp_path, monkeypatch, ["--browser-mode", "invalid"])
+
+    assert exit_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_run_help_lists_browser_mode_next_to_show_browser(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["run", "--help"])
+
+    assert exit_info.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--browser-mode {clean,sign_in_profile,my_browser}" in help_text
+    assert help_text.index("--show-browser") < help_text.index("--browser-mode")
 
 
 class _WaitingRun:

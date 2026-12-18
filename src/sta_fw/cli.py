@@ -14,6 +14,7 @@ from contextlib import suppress
 from pathlib import Path
 from types import FrameType
 
+from sta_fw.browser_modes import BROWSER_MODES
 from sta_fw.catalogue import CatalogueError, collect_actions
 from sta_fw.config import CONFIG_READ_ERROR, ConfigError, Project, load_project
 from sta_fw.folders import Folders, resolve_folders
@@ -70,6 +71,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         const=False,
         dest="show_browser",
         help="Hide the browser windows; a sign-in that needs a person fails",
+    )
+    run.add_argument(
+        "--browser-mode",
+        choices=BROWSER_MODES,
+        default=None,
+        help="Which browser the cases use (default: the suite's or project's browser_mode)",
     )
     commands.add_parser("catalogue", parents=[common], help="List the apps and their actions")
     check = commands.add_parser("check", parents=[common], help="Run the Setup checks")
@@ -155,6 +162,7 @@ def _start_and_follow(root: Path, args: argparse.Namespace) -> int:
                 parallel_limit=args.parallel,
                 suite=suite,
                 show_browser=args.show_browser,
+                browser_mode=args.browser_mode,
             )
         )
     except RunStartError as exc:

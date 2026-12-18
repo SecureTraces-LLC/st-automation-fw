@@ -69,6 +69,7 @@ class RunMetadata:
     framework_version: str
     # None when unknown, as for a run whose browser never started.
     browser_visible: bool | None = None
+    browser_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -395,8 +396,9 @@ class RunRecorder:
             conn.execute(
                 "INSERT INTO runs ("
                 "run_id, machine, user_name, environment, selection, parallel_limit, "
-                "git_commit, git_dirty, browser, browser_visible, framework_version, started_at, "
-                "state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "git_commit, git_dirty, browser, browser_visible, browser_mode, "
+                "framework_version, started_at, state) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     metadata.run_id,
                     self._mask(metadata.machine),
@@ -408,6 +410,7 @@ class RunRecorder:
                     git_dirty,
                     self._mask(metadata.browser),
                     None if metadata.browser_visible is None else int(metadata.browser_visible),
+                    metadata.browser_mode,
                     self._mask(metadata.framework_version),
                     started_at,
                     "running",

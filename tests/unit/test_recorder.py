@@ -9,9 +9,12 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
+from sta_fw.apps import BROWSER_MODE_KEY
+from sta_fw.config import BrowserMode
 from sta_fw.database import (
     DEFAULT_BUSY_TIMEOUT_MS,
     connect_database,
@@ -28,6 +31,7 @@ from sta_fw.recorder import (
     compute_run_outcome,
     read_git_revision,
 )
+from sta_fw.recorder_plugin import _browser_mode
 from sta_fw.records import CaseRecord, CaseStatus, FailurePhase, FailureRecord, StepRecord
 from sta_fw.runlock import RunLock
 from sta_fw.runs import run_files_dir
@@ -1654,3 +1658,34 @@ def test_the_browser_visibility_is_stored_as_one_zero_or_null(
             "SELECT browser_visible FROM runs WHERE run_id = ?", (run_id,)
         ).fetchone()
     assert row["browser_visible"] == stored
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["clean", "sign_in_profile", "my_browser", None],
+    ids=["clean", "sign-in-profile", "my-browser", "unknown"],
+)
+def test_the_browser_mode_is_stored_on_the_run(tmp_path: Path, mode: str | None) -> None:
+    db_path = database_path(tmp_path)
+    ensure_database(db_path)
+    run_id = "20261216T101500Z_HOST_abc123"
+    recorder = RunRecorder(db_path, run_id, run_files_dir(tmp_path, run_id), Masker([]))
+
+    recorder.create_run(replace(_metadata(run_id), browser_mode=mode))
+
+    with closing(connect_database(db_path)) as conn:
+        row = conn.execute("SELECT browser_mode FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    assert row["browser_mode"] == mode
+
+
+@pytest.mark.parametrize("mode", ["clean", "sign_in_profile", "my_browser", None])
+def test_recorder_plugin_reads_browser_mode_from_config_stash(mode: BrowserMode | None) -> None:
+    class _FakeConfig:
+        def __init__(self) -> None:
+            self.stash = pytest.Stash()
+
+    config = _FakeConfig()
+    if mode is not None:
+        config.stash[BROWSER_MODE_KEY] = mode
+
+    assert _browser_mode(cast(pytest.Config, config)) == mode

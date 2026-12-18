@@ -58,7 +58,7 @@ when the dashboard was started by a project's launcher.
 
 Runs show the browser by default (`show_browser: true` in `automation.yaml`). When a site asks for a captcha, a
 Cloudflare check, a one-time code or a passkey, an app action that calls `wait_until_signed_in` hands the browser
-to a person: a desktop notification appears, the browser comes to the front and every dashboard page shows
+to a person: a desktop notification appears, the app's browser tab is selected and every dashboard page shows
 **Waiting for you** with **Continue** and **Fail this case**. The case time limit stands still meanwhile. A run with
 a hidden browser fails such a case at once with "Needs a person". The finished sign-in is saved in the local work
 folder and reused until it stops working. See

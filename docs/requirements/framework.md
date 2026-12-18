@@ -344,7 +344,7 @@ sequenceDiagram
     participant Person
     Case->>Case: pause the case time limit
     Case->>Files: waiting/<key>.json and .png
-    Case->>Person: desktop notification, browser to the front
+    Case->>Person: desktop notification, app's tab selected
     Dashboard->>Files: poll every 1 s
     Dashboard->>Person: notice on every page
     Person->>Case: finishes the step in the browser
@@ -368,8 +368,9 @@ sequenceDiagram
 - The desktop notification uses only tools the system already has: a PowerShell `NotifyIcon` balloon on Windows,
   `osascript` on macOS and `notify-send` on Linux when it is installed. It is skipped otherwise. The text reaches
   PowerShell and `osascript` through environment variables, never through the command line.
-- `page.bring_to_front()` raises the app's tab. Windows may still keep another window in front; the notification
-  and the dashboard notice cover that.
+- `page.bring_to_front()` selects the app's tab in its browser. Windows does not let it raise the browser above
+  another app's window (checked on Windows 11 with Edge), so the notification and the dashboard notice tell the
+  person where to look.
 - `sta-fw run` prints `<case> waits for you: <blocker>. Finish it in the browser window, or answer it on the
   dashboard` once per wait.
 

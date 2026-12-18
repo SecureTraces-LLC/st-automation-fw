@@ -278,7 +278,7 @@ sign-in does not finish in time.
 
 | Run | What happens when a person is needed |
 |---|---|
-| Browser shown (the default) | The browser comes to the front, a desktop notification appears and every dashboard page shows **Waiting for you**. The person finishes the step in the browser; the case goes on by itself. **Continue** goes on without waiting; **Fail this case** fails it. The case time limit stands still meanwhile, up to 30 minutes. |
+| Browser shown (the default) | A desktop notification appears and every dashboard page shows **Waiting for you**. The browser selects the app's tab but may stay behind other windows. The person finishes the step in the browser; the case goes on by itself. **Continue** goes on without waiting; **Fail this case** fails it. The case time limit stands still meanwhile, up to 30 minutes. |
 | Browser hidden | The case fails at once with `Needs a person: <what blocked it>`. |
 
 Choose per run with **Show the browser while cases run** in **Review run**, or `--show-browser` and

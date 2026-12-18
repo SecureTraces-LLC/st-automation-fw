@@ -16,7 +16,7 @@ from nicegui import ui
 
 from sta_fw import runner
 from sta_fw.backup import BackupError
-from sta_fw.config import EnvironmentConfig, Project, ProjectSettings
+from sta_fw.config import BrowserMode, EnvironmentConfig, Project, ProjectSettings
 from sta_fw.dashboard import app as dashboard_app
 from sta_fw.dashboard.app import _recover_abandoned_runs_on_start
 from sta_fw.database import connect_database, database_path, ensure_database
@@ -28,18 +28,22 @@ from sta_fw.processes import ProcessTree
 from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.runlock import RunLock
 from sta_fw.runner import (
+    MY_BROWSER_ONE_AT_A_TIME,
     RunningRun,
     RunRequest,
     RunStartError,
+    _checked_parallel_limit,
     _tail_text,
     caller_environment,
     child_run_environment,
+    effective_browser_mode,
     match_selection,
     pytest_command,
     shown_browser,
     start_run,
 )
 from sta_fw.runs import run_files_dir
+from sta_fw.selection import PathEntry, Suite
 
 _HELD_RUN_ID = "20261217T090000Z_HOST_held01"
 _ABANDONED_RUN_ID = "20261217T080000Z_HOST_aband1"
@@ -259,6 +263,8 @@ def test_pytest_command_uses_xdist_also_for_limit_one(tmp_path: Path) -> None:
         f"--selection={selection}",
         "--browser",
         "firefox",
+        "--browser-mode",
+        "clean",
         "-p",
         "no:cacheprovider",
         *_BOUNDARY,
@@ -326,6 +332,141 @@ def test_pytest_command_hides_the_browser_unless_asked(tmp_path: Path) -> None:
     )
 
     assert "--headed" not in cmd
+    assert cmd[cmd.index("--browser-mode") + 1] == "clean"
+
+
+@pytest.mark.parametrize("mode", ["clean", "sign_in_profile", "my_browser"])
+def test_pytest_command_always_passes_browser_mode(tmp_path: Path, mode: BrowserMode) -> None:
+    cmd = pytest_command(
+        "/venv/bin/python",
+        environment="qa",
+        run_id=_HELD_RUN_ID,
+        selection_file=tmp_path / "selection.json",
+        browser="chromium",
+        parallel_limit=3,
+        boundary=_BOUNDARY,
+        browser_mode=mode,
+    )
+
+    idx = cmd.index("--browser-mode")
+    assert cmd[idx + 1] == mode
+
+
+def test_pytest_command_for_my_browser_uses_one_worker_and_headed(tmp_path: Path) -> None:
+    cmd = pytest_command(
+        "/venv/bin/python",
+        environment="qa",
+        run_id=_HELD_RUN_ID,
+        selection_file=tmp_path / "selection.json",
+        browser="chromium",
+        parallel_limit=4,
+        boundary=_BOUNDARY,
+        show_browser=False,
+        browser_mode="my_browser",
+    )
+
+    assert cmd[cmd.index("--browser-mode") + 1] == "my_browser"
+    assert "--headed" in cmd
+    assert "-n" not in cmd
+    assert "--dist" not in cmd
+
+
+@pytest.mark.parametrize(
+    ("project_mode", "suite_mode", "run_mode", "expected"),
+    [
+        ("clean", None, None, "clean"),
+        ("sign_in_profile", None, None, "sign_in_profile"),
+        ("clean", "sign_in_profile", None, "sign_in_profile"),
+        ("sign_in_profile", "my_browser", None, "my_browser"),
+        ("sign_in_profile", "my_browser", "clean", "clean"),
+        ("clean", None, "my_browser", "my_browser"),
+    ],
+    ids=[
+        "project-default",
+        "project-setting",
+        "suite-beats-project",
+        "suite-my-browser-beats-project",
+        "run-beats-suite-and-project",
+        "run-beats-project",
+    ],
+)
+def test_effective_browser_mode_follows_run_then_suite_then_project(
+    tmp_path: Path,
+    project_mode: BrowserMode,
+    suite_mode: BrowserMode | None,
+    run_mode: BrowserMode | None,
+    expected: BrowserMode,
+) -> None:
+    project = replace(
+        _project(tmp_path), settings=ProjectSettings(name="Demo", browser_mode=project_mode)
+    )
+    suite = (
+        None
+        if suite_mode is None
+        else Suite(name="Smoke", include=[PathEntry(path="sales")], browser_mode=suite_mode)
+    )
+    request = RunRequest(tmp_path, "qa", (), "label", suite=suite, browser_mode=run_mode)
+
+    assert effective_browser_mode(request, project) == expected
+
+
+def test_effective_browser_mode_falls_back_to_project_when_suite_has_none(tmp_path: Path) -> None:
+    project = replace(
+        _project(tmp_path), settings=ProjectSettings(name="Demo", browser_mode="sign_in_profile")
+    )
+    suite = Suite(name="Smoke", include=[PathEntry(path="sales")])
+    request = RunRequest(tmp_path, "qa", (), "label", suite=suite)
+
+    assert effective_browser_mode(request, project) == "sign_in_profile"
+
+
+@pytest.mark.parametrize(
+    ("project_mode", "suite_mode", "run_mode", "expected"),
+    [
+        ("clean", None, None, 4),
+        ("sign_in_profile", None, None, 4),
+        ("my_browser", None, None, 1),
+        ("clean", "my_browser", None, 1),
+        ("clean", None, "my_browser", 1),
+    ],
+    ids=["clean", "sign-in-profile", "project-my-browser", "suite-my-browser", "run-my-browser"],
+)
+def test_parallel_limit_is_forced_to_one_for_my_browser(
+    tmp_path: Path,
+    project_mode: BrowserMode,
+    suite_mode: BrowserMode | None,
+    run_mode: BrowserMode | None,
+    expected: int,
+) -> None:
+    project = replace(
+        _project(tmp_path),
+        settings=ProjectSettings(name="Demo", parallel_limit=4, browser_mode=project_mode),
+    )
+    suite = (
+        None
+        if suite_mode is None
+        else Suite(name="Smoke", include=[PathEntry(path="sales")], browser_mode=suite_mode)
+    )
+    request = RunRequest(
+        tmp_path, "qa", (), "label", parallel_limit=4, suite=suite, browser_mode=run_mode
+    )
+
+    assert _checked_parallel_limit(request, project) == expected
+    assert "one case at a time" in MY_BROWSER_ONE_AT_A_TIME
+
+
+def test_my_browser_is_always_shown_ignoring_hide_and_missing_display(tmp_path: Path) -> None:
+    project = replace(
+        _project(tmp_path),
+        settings=ProjectSettings(name="Demo", show_browser=False, browser_mode="clean"),
+    )
+    suite = Suite(name="Smoke", include=[PathEntry(path="sales")], browser_mode="my_browser")
+
+    for request in (
+        RunRequest(tmp_path, "qa", (), "label", show_browser=False, browser_mode="my_browser"),
+        RunRequest(tmp_path, "qa", (), "label", show_browser=False, suite=suite),
+    ):
+        assert shown_browser(request, project, {}, platform="linux") == (True, None)
 
 
 def _project_showing(root: Path, show_browser: bool) -> Project:
@@ -437,8 +578,16 @@ def test_match_selection_refuses_pairs_that_match_nothing_or_several(
         ({"parallel_limit": 0}, "Parallel limit must be between 1 and 32"),
         ({"parallel_limit": 33}, "Parallel limit must be between 1 and 32"),
         ({"browser": "lynx"}, "Unknown browser 'lynx'"),
+        ({"browser_mode": "invalid"}, "Unknown browser mode 'invalid'"),
     ],
-    ids=["unknown-environment", "empty-selection", "limit-zero", "limit-too-high", "browser"],
+    ids=[
+        "unknown-environment",
+        "empty-selection",
+        "limit-zero",
+        "limit-too-high",
+        "browser",
+        "browser-mode",
+    ],
 )
 def test_start_run_refuses_a_bad_request_before_writing_anything(
     tmp_path: Path, changes: dict[str, object], expected: str
@@ -464,9 +613,10 @@ def test_start_run_refuses_a_bad_request_before_writing_anything(
     ("changes", "shown"),
     [
         ({"browser": "abcd1234"}, "Unknown browser '****'"),
+        ({"browser_mode": "abcd1234"}, "Unknown browser mode '****'"),
         ({"environment": "staging"}, "available environments: ****, qa"),
     ],
-    ids=["browser", "environment-names"],
+    ids=["browser", "browser-mode", "environment-names"],
 )
 def test_start_run_masks_secret_values_in_a_refused_request(
     tmp_path: Path, changes: dict[str, object], shown: str
@@ -962,3 +1112,50 @@ def test_start_run_refuses_a_secret_too_short_to_mask(
     assert str(excinfo.value).startswith("Secrets of qa shorter than 4 characters: QA_PIN;")
     assert "q7z" not in str(excinfo.value)
     assert not database_path(work).exists()
+
+
+def test_start_run_records_browser_mode_and_forces_my_browser_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _write_project(tmp_path / "project")
+    work = tmp_path / "work"
+    started_cmds: list[list[str]] = []
+
+    def fake_start(cmd: list[str], **_kwargs: object) -> ProcessTree:
+        started_cmds.append(list(cmd))
+        return cast(ProcessTree, _ExitedTree())
+
+    monkeypatch.setattr(runner, "collect_catalogue", lambda *_args, **_kwargs: [_entry("ORD-1")])
+    monkeypatch.setattr(ProcessTree, "start", staticmethod(fake_start))
+    monkeypatch.setattr(runner, "publish_run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner, "save_run_backup", lambda *_args, **_kwargs: None)
+    request = RunRequest(
+        root,
+        "qa",
+        (("ORD-1", ""),),
+        "1 case",
+        parallel_limit=4,
+        show_browser=False,
+        browser_mode="my_browser",
+    )
+
+    run = start_run(request, environ=_folder_env(tmp_path, work))
+    run.wait(timeout=10.0)
+
+    assert len(started_cmds) == 1
+    cmd = started_cmds[0]
+    assert cmd[cmd.index("--browser-mode") + 1] == "my_browser"
+    assert "--headed" in cmd
+    assert "-n" not in cmd
+    assert "--dist" not in cmd
+    assert run.start_note is None
+
+    with closing(connect_database(database_path(work))) as conn:
+        row = conn.execute(
+            "SELECT parallel_limit, browser_visible, browser_mode FROM runs WHERE run_id = ?",
+            (run.run_id,),
+        ).fetchone()
+    assert row is not None
+    assert row["parallel_limit"] == 1
+    assert row["browser_visible"] == 1
+    assert row["browser_mode"] == "my_browser"

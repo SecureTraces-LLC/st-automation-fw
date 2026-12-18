@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from sta_fw.config import (
+    BrowserMode,
     ConfigError,
     Project,
     format_validation_error,
@@ -209,6 +210,7 @@ class Suite(BaseModel):
             BeforeValidator(_parse_suite_entry),
         ]
     ] = Field(default_factory=list)
+    browser_mode: BrowserMode | None = None
 
     @field_validator("name", mode="before")
     @classmethod

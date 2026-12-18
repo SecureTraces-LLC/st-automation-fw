@@ -24,7 +24,15 @@ from playwright.sync_api import sync_playwright
 from sta_fw.catalogue import child_environment
 from sta_fw.config import ConfigError, Project
 from sta_fw.desktop import can_show_browser
-from sta_fw.folders import DriveTypeLookup, FolderProblem, Folders, PathResolver, folder_problems
+from sta_fw.folders import (
+    DriveTypeLookup,
+    FolderProblem,
+    Folders,
+    PathResolver,
+    folder_problems,
+    is_in_onedrive,
+    is_on_network_share,
+)
 from sta_fw.secrets import missing_secrets
 from sta_fw.tools import BUN_MISSING, TESTED_ALLURE_VERSION, find_allure_tools
 from sta_fw.tools import WhichLookup as WhichLookup
@@ -70,6 +78,9 @@ _OUTPUT_FOLDER_FIX = (
 _WORK_FOLDER_FIX = (
     "Set work_folder in automation.yaml or STA_FW_WORK_FOLDER to a local folder "
     "outside OneDrive, network shares, the output folder and the project"
+)
+_SESSION_FOLDER_FIX = (
+    "Set session_folder: work in automation.yaml to keep them on this computer only."
 )
 
 
@@ -555,6 +566,43 @@ def check_work_folder(
     ]
 
 
+def check_session_folder(
+    project: Project,
+    *,
+    environ: Mapping[str, str] = os.environ,
+    platform: str = sys.platform,
+    mounts: str | None = None,
+    drive_type: DriveTypeLookup | None = None,
+    resolve_path: PathResolver | None = None,
+) -> list[CheckResult]:
+    """A warning when project-stored sessions live in OneDrive or on a network share."""
+    if project.settings.session_folder != "project":
+        return []
+    if is_in_onedrive(project.root, environ=environ, platform=platform):
+        location = "in OneDrive"
+    elif is_on_network_share(
+        project.root,
+        platform=platform,
+        mounts=mounts,
+        drive_type=drive_type,
+        resolve_path=resolve_path,
+    ):
+        location = "on a network share"
+    else:
+        return []
+    return [
+        CheckResult(
+            name="Session folder",
+            status="warning",
+            detail=(
+                f"Sign-in sessions are kept in the project folder, which is {location}, "
+                "so they are copied there with it."
+            ),
+            fix=_SESSION_FOLDER_FIX,
+        )
+    ]
+
+
 def _powershell_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -667,6 +715,16 @@ def run_checks(
     results.append(check_git(which=lookup, run_command=run_command))
     results.extend(check_output_folder(folders, project.root, problems=placement_problems))
     results.extend(check_work_folder(folders, project.root, problems=placement_problems))
+    results.extend(
+        check_session_folder(
+            project,
+            environ=environ,
+            platform=platform,
+            mounts=mounts,
+            drive_type=drive_type,
+            resolve_path=resolve_path,
+        )
+    )
     results.extend(
         check_allure_tools(
             project.settings.allure_report,

@@ -104,5 +104,6 @@ passwords and cookies.
 
 When the engineers change cases, get the new project folder: pull the repository, or replace your copy with the
 new shared copy. Replace the whole folder instead of copying over it, so deleted cases do not linger, and keep your
-`.env` file if you use one. Your run history is stored outside the project folder, so it stays. The next start of
-the launcher installs anything that changed.
+`.env` file if you use one. If `session_folder` is `project`, keep the `.sessions` folder too, or everyone signs in
+again. Your run history is stored outside the project folder, so it stays. The next start of the launcher installs
+anything that changed.

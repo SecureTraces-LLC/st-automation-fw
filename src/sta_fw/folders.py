@@ -504,6 +504,61 @@ def _linux_mount_fs_type(work: Path, platform: str, mounts: str | None) -> str |
     return best_fs
 
 
+def is_in_onedrive(
+    path: Path,
+    *,
+    environ: Mapping[str, str] = os.environ,
+    platform: str = sys.platform,
+) -> bool:
+    return any(
+        _is_same_or_inside(path, Path(raw), platform)
+        for var_name in _ONEDRIVE_ENV_VARS
+        if (raw := _variable(environ, var_name, platform))
+    )
+
+
+def _network_share_fs(
+    path: Path,
+    *,
+    platform: str = sys.platform,
+    mounts: str | None = None,
+    drive_type: DriveTypeLookup | None = None,
+    resolve_path: PathResolver | None = None,
+) -> str | None:
+    if platform == "win32":
+        raw = str(path)
+        if _is_unc_path(raw):
+            resolved_raw = raw
+        else:
+            resolver = _default_resolve_windows_path if resolve_path is None else resolve_path
+            resolved_raw = str(resolver(path))
+        return "" if _is_windows_network_path(resolved_raw, drive_type) else None
+    if platform.startswith("linux"):
+        fs_type = _linux_mount_fs_type(path, platform, mounts)
+        return fs_type if fs_type in _NETWORK_FS_TYPES else None
+    return None
+
+
+def is_on_network_share(
+    path: Path,
+    *,
+    platform: str = sys.platform,
+    mounts: str | None = None,
+    drive_type: DriveTypeLookup | None = None,
+    resolve_path: PathResolver | None = None,
+) -> bool:
+    return (
+        _network_share_fs(
+            path,
+            platform=platform,
+            mounts=mounts,
+            drive_type=drive_type,
+            resolve_path=resolve_path,
+        )
+        is not None
+    )
+
+
 def folder_problems(
     folders: Folders,
     project_root: Path,
@@ -543,40 +598,29 @@ def folder_problems(
     except OSError:
         problems.append(FolderProblem("work", "Work runs folder could not be checked"))
 
-    for var_name in _ONEDRIVE_ENV_VARS:
-        onedrive_raw = _variable(environ, var_name, platform)
-        if onedrive_raw and _is_same_or_inside(folders.work, Path(onedrive_raw), platform):
-            problems.append(
-                FolderProblem(
-                    blocks="work",
-                    message="Work folder must not be inside a OneDrive folder",
-                )
+    if is_in_onedrive(folders.work, environ=environ, platform=platform):
+        problems.append(
+            FolderProblem(
+                blocks="work",
+                message="Work folder must not be inside a OneDrive folder",
             )
-            break
+        )
 
-    if platform == "win32":
-        raw_work = str(folders.work)
-        if _is_unc_path(raw_work):
-            resolved_work_raw = raw_work
-        else:
-            resolver = _default_resolve_windows_path if resolve_path is None else resolve_path
-            resolved_work_raw = str(resolver(folders.work))
-        if _is_windows_network_path(resolved_work_raw, drive_type):
-            problems.append(
-                FolderProblem(
-                    blocks="work",
-                    message="Work folder must not be on a network share",
-                )
+    network_fs = _network_share_fs(
+        folders.work,
+        platform=platform,
+        mounts=mounts,
+        drive_type=drive_type,
+        resolve_path=resolve_path,
+    )
+    if network_fs is not None:
+        detail = f" ({network_fs})" if network_fs else ""
+        problems.append(
+            FolderProblem(
+                blocks="work",
+                message=f"Work folder must not be on a network share{detail}",
             )
-    elif platform.startswith("linux"):
-        fs_type = _linux_mount_fs_type(folders.work, platform, mounts)
-        if fs_type in _NETWORK_FS_TYPES:
-            problems.append(
-                FolderProblem(
-                    blocks="work",
-                    message=f"Work folder must not be on a network share ({fs_type})",
-                )
-            )
+        )
 
     output_paths = (folders.output_root, folders.output)
     if any(_is_same_or_inside(folders.work, path, platform) for path in output_paths) or any(

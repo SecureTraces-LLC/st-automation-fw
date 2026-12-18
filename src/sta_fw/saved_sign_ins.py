@@ -1,7 +1,8 @@
-"""Saved sign-ins: an app's browser storage state, kept per environment in the local work folder.
+"""Saved sign-ins: an app's browser storage state, kept per environment in the session folder.
 
 A saved sign-in holds the cookies and tokens of a signed-in session, so it is a secret: it lives
-only in the work folder on this computer, never in the output folder, a report or a backup.
+only in the session folder (the local work folder unless the project chose its own folder), never
+in the output folder, a report or a backup.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ SAVED_SIGN_INS_KEY: pytest.StashKey[SavedSignIns] = pytest.StashKey()
 
 @dataclass(frozen=True)
 class SavedSignIns:
-    """Where the saved sign-ins of one environment's apps live in the work folder."""
+    """Where the saved sign-ins of one environment's apps live in the session folder `work`."""
 
     work: Path
     environment: str

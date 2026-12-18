@@ -65,6 +65,19 @@ folder and reused until it stops working. See
 [Sign-ins that need a person](docs/requirements/framework.md#sign-ins-that-need-a-person) and the
 [usage guide](src/sta_fw/template/docs/guide.md#sign-ins-that-need-a-person).
 
+### Browser modes
+
+A run uses one of three browsers, chosen per project, per suite or per run in **Review run**:
+
+| Mode | Cases run in | Sign-ins |
+|---|---|---|
+| Clean browser (default) | A fresh browser, in parallel | Saved sign-ins |
+| Sign-in profile | A fresh browser, in parallel | Copied at run start from a browser profile a person signs into from the dashboard |
+| My browser | The person's own Edge or Chrome through the Playwright Extension, one case at a time | The person's own |
+
+Sign-in sessions live in the work folder, or in a git-ignored `.sessions/` folder in the project with
+`session_folder: project`. See [Browser modes](docs/requirements/framework.md#browser-modes).
+
 ## Set up a client project
 
 Tests live in a client project: a separate Git repository per product, created from a framework release. Do this
@@ -196,8 +209,8 @@ Run these commands from a client project. Use `uv run --locked` if you use its u
 | `sta-fw check` | Prints readiness checks |
 | `sta-fw check --fix` | Offers available tool installs in a terminal. See [Setup fixes](docs/requirements/framework.md#setup-fixes) |
 
-Add `--parallel N` to override the worker limit for an unattended run, and `--show-browser` or `--hide-browser`
-to override `show_browser`. Hide the browser for a run nobody watches, so a sign-in that needs a person fails at
+Add `--parallel N` to override the worker limit for an unattended run, `--show-browser` or `--hide-browser`
+to override `show_browser`, and `--browser-mode` to override `browser_mode`. Hide the browser for a run nobody watches, so a sign-in that needs a person fails at
 once instead of waiting. The CLI prints each finished variant and
 the final summary without opening the dashboard.
 
@@ -243,6 +256,7 @@ st-automation-fw/
 │   ├── backup.py             # local history backup and restore
 │   ├── base_page.py          # page object base class
 │   ├── blockers.py           # names captchas, browser checks, codes and passkey prompts on a page
+│   ├── browser_modes.py      # Clean browser, Sign-in profile and My browser, and the session folder
 │   ├── case_timeout.py       # case time limit
 │   ├── catalogue.py          # case catalogue collection in a child process
 │   ├── cleanup.py            # removal of old local and published run folders
@@ -274,9 +288,10 @@ st-automation-fw/
 │   ├── runlock.py            # lock for one recorded run per work folder
 │   ├── runner.py             # start, stop and finalise runs
 │   ├── runs.py               # run IDs and run folders
-│   ├── saved_sign_ins.py     # saved sign-ins per app and environment in the work folder
+│   ├── saved_sign_ins.py     # saved sign-ins per app and environment in the session folder
 │   ├── schema/               # numbered SQL files for creating and upgrading history
 │   ├── secrets.py            # secret lookup and the Secret type
+│   ├── sign_in_browser.py    # the sign-in browser the dashboard opens for the Sign-in profile
 │   ├── selection.py          # case selection from suites and selection files
 │   ├── selection_plugin.py   # pytest wiring for --selection
 │   ├── setup_checks.py       # checks shared by Setup and sta-fw check

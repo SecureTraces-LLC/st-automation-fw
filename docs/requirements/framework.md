@@ -52,6 +52,10 @@ Import `App`, `AppConfigError`, `Secret`, `MissingSecretError`, `secret`, `step`
 | `case_timeout` | `15m`. See [Case time limit](#case-time-limit) |
 | `allure_report` | `true`. See [Allure report](#allure-report) |
 | `show_browser` | `true`. Runs show the browser windows. See [Visible browser](#visible-browser) |
+| `browser_mode` | `clean`. Also accepts `sign_in_profile` and `my_browser`. See [Browser modes](#browser-modes) |
+| `session_folder` | `work`. Also accepts `project`. Where saved sign-ins and the sign-in profile live. See [Browser modes](#browser-modes) |
+| `my_browser` | `msedge`. Also accepts `chrome`. The browser that My browser connects to |
+| `my_browser_profile` | `Default`. The browser profile folder that My browser connects to, such as `Profile 1` |
 
 Tag names and reference keys each have a one-line meaning of 1 to 200 characters. An explicit tag list still
 includes the reserved tags. See [Markers and the catalogue](#markers-and-the-catalogue) for reserved marker
@@ -279,6 +283,85 @@ the app's name. For example, a case that takes `shop` gets a fresh `Shop` for th
   as when another `apps` package shadows the project's. An import error is a usage error that names the file and
   exception type and omits the exception message.
 
+## Browser modes
+
+The browser mode decides which browser the cases use and where their sign-ins come from.
+
+| Mode | `browser_mode` | Browser the cases use | Sign-ins come from | Cases at a time |
+|---|---|---|---|---|
+| Clean browser (default) | `clean` | A fresh browser per worker, a new context per app in each case | [Saved sign-ins](#saved-sign-ins); otherwise the app signs in | The parallel limit |
+| Sign-in profile | `sign_in_profile` | The same | A long-lived browser profile that a person signs into from the dashboard | The parallel limit |
+| My browser | `my_browser` | The person's own Edge or Chrome, through the Playwright Extension | Whatever the person is signed into there | One |
+
+| Where | How to choose | Default |
+|---|---|---|
+| Project | `browser_mode` in `automation.yaml` | `clean` |
+| Suite | `browser_mode` in the suite file | The project setting |
+| Dashboard | "Browser" in Review run, for that run | The suite, then the project setting |
+| `sta-fw run` | `--browser-mode clean`, `sign_in_profile` or `my_browser`, for that run | The suite, then the project setting |
+| pytest | `--browser-mode` | The project setting |
+
+The most specific choice wins. History stores it in `runs.browser_mode`. Publishing and importing omit it.
+
+### Session folder
+
+`session_folder` sets where saved sign-ins (`sign-ins/`) and the sign-in profile (`browser-profile/`) live. Both
+hold live sessions; see [Sign-in sessions](security.md#saved-sign-ins).
+
+| `session_folder` | Folder | Survives | Lost when |
+|---|---|---|---|
+| `work` (default) | The work folder | Replacing the project folder | The work folder is deleted, or on another computer |
+| `project` | `.sessions/` in the project folder, git-ignored by the template | Resetting the work folder | The project folder is replaced without its `.sessions/` folder |
+
+Setup warns when `session_folder` is `project` and the project folder is in OneDrive or on a network share,
+because the sessions would be copied there with it.
+
+### Sign-in profile
+
+- The profile is a browser user-data folder, `browser-profile/` in the session folder. On Windows it opens in
+  Edge; elsewhere in Playwright's Chromium.
+- **Open sign-in browser** on the dashboard opens it visibly with a tab per app of the chosen environment. The
+  person signs into each app and closes the window. The profile keeps the sessions for later runs.
+- A browser drops session cookies (cookies without an expiry) when it closes, and many apps sign in with them.
+  So while it is open, the sign-in browser copies its storage state every 2 s into `sta-fw-sessions.json` in the
+  profile folder, writing only when it changed.
+- At run start, the run's first process opens the profile hidden, opens each app's `ui_url` once, so the app's
+  local storage and IndexedDB are included, and copies the profile's storage state into the run's files folder.
+  Cookies and origin storage the profile no longer has are added from `sta-fw-sessions.json`, except cookies
+  that have expired; what the profile has now wins.
+  Every case context starts from that copy, so cases stay apart from each other and from the profile. The copy is
+  deleted when the run ends.
+- `browser-profile.lock` next to the profile is held while the sign-in browser is open and while a run copies
+  the profile. A run refuses to start with "The sign-in browser is open; close it before starting a run with the
+  Sign-in profile". A run with no profile yet refuses with "No sign-in profile yet; open the sign-in browser on
+  the dashboard and sign in first".
+- An expired session behaves as a signed-out browser: the app signs in, and a step that needs a person is
+  [handed to one](#sign-ins-that-need-a-person). `use_saved_sign_in` only opens `url` and checks `signed_in`;
+  nothing is saved back into the profile.
+
+### My browser
+
+- The run connects with `chromium.connect_over_cdp("extension://<my_browser>/<my_browser_profile>")`. The
+  [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
+  must be installed in that profile, and the person approves the connection in the browser. The connect waits up
+  to 2 minutes for that.
+- The run's tabs open in a tab group titled "Automation: <project name>" and close when the run ends. The
+  person's own tabs and the browser stay open.
+- Cases share the person's browser context, and with it their sessions, so the run uses one worker whatever the
+  parallel limit, and the browser is always shown. Review run says why.
+- A case closes only its own tabs when it ends: the tabs opened during the case that have no opener, or whose
+  opener is one of its tabs. A popup from one of the person's tabs stays. The case never closes, saves or
+  replaces the context, and saved sign-ins are not used.
+- One context records one trace at a time, so the first app a case opens records the case's trace; it covers the
+  case's other apps too.
+- The context has no base URL, so `BasePage.open` and `use_saved_sign_in` navigate to the address made absolute
+  from the app's `ui_url`. Project code that calls `page.goto` itself needs a full address in this mode
+  (`app.address("/orders")`).
+- A failed connect fails the first case with how to install and approve the extension; later cases fail at
+  once with the same message. My browser needs `--browser chromium`.
+- Traces and screenshots record the person's own browser; see
+  [My browser](security.md#my-browser).
+
 ## Visible browser
 
 Runs show the browser windows by default, so a person can see a run and finish a sign-in step in it.
@@ -316,12 +399,13 @@ flowchart LR
 
 | Rule | Detail |
 |---|---|
-| Where | `<work_folder>/sign-ins/<environment>/<app>-<address hash>.json`, never the output folder. The address hash is the first 12 hex characters of the SHA-256 of the app's `ui_url`, so a sign-in saved for one address is never offered to another |
+| Where | `sign-ins/<environment>/<app>-<address hash>.json` in the [session folder](#session-folder), never the output folder. The address hash is the first 12 hex characters of the SHA-256 of the app's `ui_url`, so a sign-in saved for one address is never offered to another |
 | Who reads it | Only the app's own code, through `use_saved_sign_in`. A case that tests the sign-in page itself gets a signed-out browser unless the app loads it |
 | When it expires | `signed_in` does not show within 10 s of opening `url`. The file is deleted and the browser is signed out, so the action signs in again |
 | Size | Files over 20 MB, links and reparse points are ignored |
 
-It is a secret: see [Saved sign-ins](security.md#saved-sign-ins).
+Saved sign-ins are used only in the Clean browser mode. It is a secret: see
+[Saved sign-ins](security.md#saved-sign-ins).
 
 ## Sign-ins that need a person
 

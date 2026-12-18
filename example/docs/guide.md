@@ -83,6 +83,9 @@ The starter's `automation.yaml` sets `name` and `default_environment: qa`. These
 | `traces` | `failed` (default) or `all` |
 | `allure_report` | Try to generate Allure, default `true` |
 | `show_browser` | Show the browser windows during runs, default `true`. See [Sign-ins that need a person](#sign-ins-that-need-a-person) |
+| `browser_mode` | `clean` (default), `sign_in_profile` or `my_browser`. See [Browser modes](#browser-modes) |
+| `session_folder` | Where sign-in sessions live: `work` (default) or `project`. See [Browser modes](#browser-modes) |
+| `my_browser`, `my_browser_profile` | The browser and profile that My browser uses, default `msedge` and `Default` |
 
 Without `tags` the defaults are `smoke`, `regression`, `p1`, `p2` and `p3`. `read_only` and `no_screenshots`
 are always available. Without `references` the key is `jira`. For example, `references: {site: Practice site page}`
@@ -265,7 +268,7 @@ class Crm(App):
         signed_in = self.page.get_by_role("button", name="Sign out")
         if self.use_saved_sign_in(signed_in, url="/home"):
             return
-        self.page.goto("/login")
+        self.page.goto(self.address("/login"))
         self.page.get_by_label("Email").fill(self.secret("CRM_USER").reveal())
         self.page.get_by_label("Password").fill(self.secret("CRM_PASSWORD").reveal())
         self.page.get_by_role("button", name="Sign in").click()
@@ -284,9 +287,46 @@ sign-in does not finish in time.
 Choose per run with **Show the browser while cases run** in **Review run**, or `--show-browser` and
 `--hide-browser` on `sta-fw run`. Direct pytest shows the browser only with `--headed`.
 
-Saved sign-ins live in the work folder under `sign-ins/<environment>/<app>-<address hash>.json`. They hold live session cookies:
-never copy, share or commit them. Delete the `sign-ins` folder to sign every app out. A case that tests the
-sign-in page itself does not call `use_saved_sign_in`, so it starts signed out.
+Saved sign-ins live in the session folder (the work folder by default) under
+`sign-ins/<environment>/<app>-<address hash>.json`. They hold live session cookies: never copy, share or commit
+them. Delete the `sign-ins` folder to sign every app out. A case that tests the sign-in page itself does not call
+`use_saved_sign_in`, so it starts signed out.
+
+`self.address("/login")` makes the path absolute from the app's `ui_url`. Use it, or a page object's `open()`,
+instead of a bare path, so the action also works with My browser.
+
+### Browser modes
+
+Choose the browser that fits the suite. Set the project default with `browser_mode` in `automation.yaml`, a
+suite's own default with `browser_mode` in its suite file, or pick one for a run under **Browser** in **Review
+run** (or `--browser-mode` on `sta-fw run`).
+
+| Mode | Use it when | What the cases get |
+|---|---|---|
+| Clean browser (`clean`, default) | Most suites | A fresh browser and the saved sign-ins above. Cases run in parallel |
+| Sign-in profile (`sign_in_profile`) | A sign-in needs a person every time it is saved fresh, such as single sign-on with a security key | A fresh browser that starts with the sessions of a browser profile you sign into once. Cases run in parallel |
+| My browser (`my_browser`) | A quick check with the sessions you already have in Edge or Chrome | Your own browser, through the Playwright Extension. One case at a time |
+
+Sign-in profile:
+
+1. On the dashboard, choose **Open sign-in browser** (shown when **Browser** is **Sign-in profile**). A browser
+   opens with a tab for each app.
+2. Sign into each app, then close that browser. The profile keeps the sessions.
+3. Start runs as usual. A run cannot start while the sign-in browser is open. When a session expires, the app
+   signs in again, and a step that needs you is handed to you as above.
+
+My browser:
+
+1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
+   in the Edge or Chrome profile you want to use. Set `my_browser: chrome` for Chrome, and `my_browser_profile`
+   when it is not the default profile.
+2. Keep the browser open, start the run, and approve the connection when the extension asks.
+3. The run's tabs open in a tab group named after the project and close when the run ends. Traces and
+   screenshots of failed cases record your own browser, so they can hold your own sessions.
+
+`session_folder: project` keeps the sessions in a git-ignored `.sessions/` folder in the project, so they survive
+a reset of the work folder. Copying or syncing the project folder then copies them too; Setup warns when the
+project is in OneDrive or on a network share.
 
 ## Write a case
 

@@ -213,14 +213,45 @@ session ends, so it is a secret.
 
 | Rule | Why |
 |---|---|
-| Stored only in `<work_folder>/sign-ins/<environment>/<app>-<address hash>.json` | The work folder is local and outside git and synced folders; the output folder is shared |
+| Stored only in `sign-ins/<environment>/<app>-<address hash>.json` in the [session folder](framework.md#session-folder): the work folder by default | The work folder is local and outside git and synced folders; the output folder is shared |
 | Created readable by the current user only (mode `0600` on POSIX; the user's own folder ACL on Windows) | Other accounts on the machine cannot copy the session |
 | Written atomically, never through a link or reparse point; read only from a regular file of at most 20 MB | A planted link cannot redirect the write or the read |
 | Never published, put in a report or the history database, or backed up | Only this machine's runs can use it |
 | Deleted when it stops working | A dead session is not kept around |
 
-Delete `<work_folder>/sign-ins/` to sign every app out, for example after the test user's password changes.
+Delete `sign-ins/` in the session folder to sign every app out, for example after the test user's password
+changes. With `session_folder: project`, the sessions sit in the project's git-ignored `.sessions/` folder:
+copying, zipping or syncing the project folder copies them too, and Setup warns when that folder is in OneDrive
+or on a network share.
 Trace files can hold the same cookies; see [Traces and screenshots](#traces-and-screenshots).
+
+## Sign-in profile
+
+The [sign-in profile](framework.md#sign-in-profile) is a browser user-data folder holding the sessions of every
+app a person signed into, so it is a secret like a saved sign-in, and more: it can also hold saved passwords and
+autofill data if the person lets the browser keep them.
+
+- It lives in the session folder, never the output folder, and is never published, reported or backed up.
+- `sta-fw-sessions.json` inside the profile folder holds the open sign-in browser's sessions, including session
+  cookies the browser itself drops on close. It is written atomically, readable by the current user only on
+  POSIX, and deleted with the profile folder.
+- A run copies its storage state into the run's local files folder (mode `0600` on POSIX) and deletes the copy
+  when the run ends. A run that is killed can leave the copy behind in that run's folder.
+- Delete `browser-profile/` in the session folder to sign every app out of it.
+
+## My browser
+
+[My browser](framework.md#my-browser) runs cases in the person's own browser profile, with all their sessions.
+
+- It connects only through the Playwright Extension, which the person installs in that profile and approves for
+  each connection. The browser's remote-debugging port is not used: while it is open, any program on the
+  computer can drive the browser, with all of the person's sessions, without asking.
+- The run controls only the tabs it opens, in its own tab group, and any tab the person picks when approving
+  the connection.
+- Traces and screenshots of a failed case record those tabs, including cookies and tokens of the person's own
+  sessions on the sites the case visited. They stay in the local work folder like all traces. Review run warns
+  about this when My browser is chosen. Use `traces: all` only when needed.
+- Nothing from the person's context is saved: no saved sign-in, no storage state file.
 
 ## Cases that wait for a person
 
@@ -263,5 +294,7 @@ Trace files can hold the same cookies; see [Traces and screenshots](#traces-and-
   access could corrupt data or bypass those rules.
 - Keeping credentials out of app URLs keeps them out of logs and the dashboard. Keeping the live database on
   local storage protects SQLite's write-ahead log from sync conflicts.
+- A remote-debugging port has no authentication, so My browser uses the extension, which asks the person to
+  approve each connection.
 - NiceGUI's Socket.IO server accepts arbitrary origins by default. The request guard protects both HTTP and the
   live connection so other sites cannot start or stop runs.

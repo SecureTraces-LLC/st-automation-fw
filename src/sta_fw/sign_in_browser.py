@@ -12,14 +12,22 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from playwright.sync_api import BrowserContext, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from sta_fw.browser_modes import profile_folder, profile_in_use_message, profile_lock
+from sta_fw.browser_modes import (
+    profile_folder,
+    profile_in_use_message,
+    profile_lock,
+    profile_snapshot,
+)
 
 EXIT_CLOSED = 0
 EXIT_IN_USE = 3
 EXIT_FAILED = 4
+# How often the open browser's sessions are copied, so closing it loses at most this much.
+SNAPSHOT_EVERY_MS = 2_000
 
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
@@ -28,6 +36,21 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--channel", default=None)
     parser.add_argument("--url", action="append", default=[])
     return parser.parse_args(argv)
+
+
+def _keep_snapshots(context: BrowserContext, root: Path) -> None:
+    """Copies the sessions until the person closes the browser window."""
+    last: bytes | None = None
+    while True:
+        try:
+            last = profile_snapshot(context, root, previous=last)
+            context.wait_for_event("close", timeout=SNAPSHOT_EVERY_MS)
+            return
+        except PlaywrightTimeoutError:
+            continue
+        except PlaywrightError:
+            # The window closed during the copy.
+            return
 
 
 def run(root: Path, urls: Sequence[str], channel: str | None) -> int:
@@ -51,8 +74,7 @@ def run(root: Path, urls: Sequence[str], channel: str | None) -> int:
                     page = pages[index] if index < len(pages) else context.new_page()
                     with contextlib.suppress(PlaywrightError):
                         page.goto(url, wait_until="commit")
-                # Ends when the person closes the browser window.
-                context.wait_for_event("close", timeout=0)
+                _keep_snapshots(context, root)
             finally:
                 with contextlib.suppress(PlaywrightError):
                     context.close()

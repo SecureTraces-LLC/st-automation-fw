@@ -12,17 +12,18 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+import time
 from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
-from typing import get_args
+from typing import cast, get_args
 from urllib.parse import quote, urlsplit
 
+from playwright.sync_api import BrowserContext, Playwright
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Playwright
 
 from sta_fw.config import BrowserMode, MyBrowserChannel, SessionFolder
-from sta_fw.files import write_bytes_atomic
+from sta_fw.files import FileReadError, read_bytes_bounded, write_bytes_atomic
 from sta_fw.runlock import try_file_lock
 
 BROWSER_MODES: tuple[BrowserMode, ...] = get_args(BrowserMode.__value__)
@@ -40,6 +41,10 @@ PROFILE_DIRNAME = "browser-profile"
 PROFILE_LOCK_FILENAME = "browser-profile.lock"
 # Written in the run's files folder at run start, removed at run end.
 PROFILE_STATE_FILENAME = "sign-in-profile.json"
+# Inside the profile folder, so deleting the folder signs out of this copy too. The browser drops
+# session cookies (no Expires or Max-Age) when it closes; the sign-in browser keeps them here.
+PROFILE_SNAPSHOT_FILENAME = "sta-fw-sessions.json"
+_MAX_STATE_BYTES = 20_000_000
 
 # Long enough for a person to approve the connection in their browser.
 MY_BROWSER_CONNECT_TIMEOUT = timedelta(minutes=2)
@@ -109,6 +114,57 @@ def _origin(url: str) -> str | None:
     return f"{parts.scheme}://{parts.netloc}/"
 
 
+def profile_snapshot(
+    context: BrowserContext, root: Path, *, previous: bytes | None = None
+) -> bytes:
+    """Writes the open sign-in browser's sessions into the profile folder when they changed."""
+    data = json.dumps(context.storage_state(indexed_db=True)).encode("utf-8")
+    if data != previous:
+        write_bytes_atomic(profile_folder(root) / PROFILE_SNAPSHOT_FILENAME, data)
+    return data
+
+
+def _read_snapshot(root: Path) -> dict[str, object]:
+    try:
+        loaded: object = json.loads(
+            read_bytes_bounded(
+                profile_folder(root) / PROFILE_SNAPSHOT_FILENAME, max_bytes=_MAX_STATE_BYTES
+            )
+        )
+    except OSError, FileReadError, ValueError:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _items(state: dict[str, object], key: str) -> list[dict[str, object]]:
+    raw = state.get(key)
+    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+
+def merge_states(
+    fresh: dict[str, object], snapshot: dict[str, object], *, now: float | None = None
+) -> dict[str, object]:
+    """The profile's current storage, plus what only the sign-in browser's snapshot still has:
+    session cookies the browser dropped on close, and storage of origins with none now."""
+    moment = time.time() if now is None else now
+    cookies = _items(fresh, "cookies")
+    known = {(c.get("name"), c.get("domain"), c.get("path")) for c in cookies}
+    for cookie in _items(snapshot, "cookies"):
+        expires = cookie.get("expires", -1)
+        alive = not isinstance(expires, int | float) or expires < 0 or expires > moment
+        if alive and (cookie.get("name"), cookie.get("domain"), cookie.get("path")) not in known:
+            cookies.append(cookie)
+    origins = {o.get("origin"): o for o in _items(snapshot, "origins")}
+    for origin in _items(fresh, "origins"):
+        if (
+            origin.get("localStorage")
+            or origin.get("indexedDB")
+            or origin.get("origin") not in origins
+        ):
+            origins[origin.get("origin")] = origin
+    return {"cookies": cookies, "origins": list(origins.values())}
+
+
 def export_profile_state(
     pw: Playwright,
     root: Path,
@@ -145,8 +201,13 @@ def export_profile_state(
                     page.goto(
                         origin, wait_until="domcontentloaded", timeout=_PROFILE_PAGE_TIMEOUT_MS
                     )
-            state = context.storage_state(indexed_db=True)
+            fresh = context.storage_state(indexed_db=True)
+        except PlaywrightError as exc:
+            raise BrowserModeError(
+                f"The sign-in profile's sessions could not be read: {exc.message}"
+            ) from None
         finally:
             with contextlib.suppress(PlaywrightError):
                 context.close()
+        state = merge_states(cast(dict[str, object], fresh), _read_snapshot(root))
     write_bytes_atomic(target, json.dumps(state).encode("utf-8"))

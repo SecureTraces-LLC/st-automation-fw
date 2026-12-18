@@ -47,6 +47,8 @@ class SignInSite:
     token: str = field(default_factory=lambda: secrets.token_hex(8))
     form_posts: int = 0
     base_url: str = ""
+    # None sends a session cookie, which a browser drops when it closes.
+    cookie_max_age: int | None = None
 
     def expire_sign_ins(self) -> None:
         self.token = secrets.token_hex(8)
@@ -98,7 +100,8 @@ def _handler(site: SignInSite) -> type[BaseHTTPRequestHandler]:
             self.send_response(HTTPStatus.FOUND)
             self.send_header("Location", target)
             if signed_in:
-                self.send_header("Set-Cookie", f"session={site.token}; Path=/; HttpOnly")
+                lifetime = "" if site.cookie_max_age is None else f"; Max-Age={site.cookie_max_age}"
+                self.send_header("Set-Cookie", f"session={site.token}; Path=/; HttpOnly{lifetime}")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -109,8 +112,10 @@ def _handler(site: SignInSite) -> type[BaseHTTPRequestHandler]:
 
 
 @contextmanager
-def run_sign_in_site(second_step: SecondStep = "none") -> Iterator[SignInSite]:
-    site = SignInSite(second_step=second_step)
+def run_sign_in_site(
+    second_step: SecondStep = "none", *, cookie_max_age: int | None = None
+) -> Iterator[SignInSite]:
+    site = SignInSite(second_step=second_step, cookie_max_age=cookie_max_age)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(site))
     site.base_url = f"http://127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)

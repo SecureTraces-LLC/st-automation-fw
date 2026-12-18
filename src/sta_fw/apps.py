@@ -190,8 +190,9 @@ class ProfileBrowserProvider(BrowserProvider):
 class MyBrowserProvider:
     """My browser: the person's own Edge or Chrome, reached through the Playwright Extension.
 
-    Cases share its one context, and with it the person's sessions, so they run one at a time
-    and each closes only the tabs it opened."""
+    Cases share its one context, and with it the person's sessions, so they run one at a time.
+    The first app a case opens owns the case's trace, and its release closes every tab opened in
+    the context during the case, whichever page opened it."""
 
     mode: BrowserMode = "my_browser"
 
@@ -202,6 +203,8 @@ class MyBrowserProvider:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._failure: str | None = None
+        self.case_owner: App | None = None
+        self.case_pages: list[Page] = []
 
     @property
     def visible(self) -> bool:
@@ -225,12 +228,15 @@ class MyBrowserProvider:
                 if not browser.contexts:
                     browser.close()
                     raise PlaywrightError("the browser offered no window to use")
-                browser.contexts[0].add_init_script(WEBAUTHN_WATCH_SCRIPT)
+                context = browser.contexts[0]
+                context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
+                context.on("page", self.case_pages.append)
             except PlaywrightError as exc:
                 with contextlib.suppress(PlaywrightError):
                     pw.stop()
+                lines = exc.message.strip().splitlines()
                 self._failure = my_browser_connect_failed(
-                    self._channel, self._profile, exc.message.splitlines()[0]
+                    self._channel, self._profile, lines[0] if lines else type(exc).__name__
                 )
                 raise AppConfigError(self._failure) from None
             except BaseException:
@@ -310,10 +316,16 @@ class App:
                 )
             provider = self._browser_provider
             browser = provider.get_browser()
-            shared = provider.mode == "my_browser"
-            if shared:
+            mine = provider if isinstance(provider, MyBrowserProvider) else None
+            shared = mine is not None
+            # A context traces once: in the shared context only the case's first app traces.
+            traces = mine is None or mine.case_owner is None
+            if mine is not None:
                 # The person's own context: no base_url, and the WebAuthn watch is added once.
                 context = browser.contexts[0]
+                if traces:
+                    mine.case_owner = self
+                    mine.case_pages.clear()
             else:
                 state = provider.start_state()
                 context = (
@@ -327,8 +339,9 @@ class App:
                 context.set_default_timeout(self._config.timeout_ms)
                 if not shared:
                     context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
-                context.tracing.start(screenshots=True, snapshots=True, sources=False)
-                tracing_started = True
+                if traces:
+                    context.tracing.start(screenshots=True, snapshots=True, sources=False)
+                    tracing_started = True
                 page = context.new_page()
             except BaseException:
                 try:
@@ -341,11 +354,13 @@ class App:
                             context.close()
                         elif page is not None:
                             page.close()
+                    if mine is not None and mine.case_owner is self:
+                        mine.case_owner = None
                 raise
             self._shares_context = shared
             self._context = context
             self._page = page
-            self._tracing_started = True
+            self._tracing_started = tracing_started
             self._used = True
         return self._page
 
@@ -477,6 +492,8 @@ class App:
         context = self._context
         own_pages = _app_open_pages(self) if self._shares_context else []
         shared = self._shares_context
+        provider = self._browser_provider
+        owns_case = isinstance(provider, MyBrowserProvider) and provider.case_owner is self
         tracing_started = self._tracing_started
         self._context = None
         self._page = None
@@ -494,6 +511,9 @@ class App:
                         for page in own_pages:
                             with contextlib.suppress(PlaywrightError):
                                 page.close()
+                        if owns_case and isinstance(provider, MyBrowserProvider):
+                            provider.case_owner = None
+                            provider.case_pages.clear()
                     else:
                         with contextlib.suppress(PlaywrightError):
                             context.close()
@@ -659,13 +679,34 @@ def _pages_opened_by(first: Page, pages: list[Page]) -> list[Page]:
     return [page for page in mine if not page.is_closed()]
 
 
+def _case_tabs(opened: list[Page]) -> list[Page]:
+    """The tabs opened in the shared context during the case that belong to it: those with no
+    opener (left, or one the case closed) and those a case tab opened. A popup from one of the
+    person's own tabs is theirs."""
+    case: list[Page] = []
+    for page in opened:
+        opener: Page | None = None
+        with contextlib.suppress(PlaywrightError):
+            opener = page.opener()
+        if opener is None or opener in case:
+            case.append(page)
+    return case
+
+
 def _app_open_pages(app: App) -> list[Page]:
     context = app._context
     if context is None:
         return []
     if app._shares_context:
-        # The person's context holds their tabs too; only this app's own pages count.
-        return [] if app._page is None else _pages_opened_by(app._page, list(context.pages))
+        # The person's context holds their tabs too; only the case's own pages count. The app
+        # that owns the case also takes the tabs no longer linked to an opener, such as a popup
+        # whose opener the case closed.
+        mine = [] if app._page is None else _pages_opened_by(app._page, list(context.pages))
+        provider = app._browser_provider
+        if isinstance(provider, MyBrowserProvider) and provider.case_owner is app:
+            case = _case_tabs(provider.case_pages)
+            mine += [p for p in case if p not in mine and not p.is_closed()]
+        return mine
     ctx_pages: object = getattr(context, "pages", None)
     if isinstance(ctx_pages, list):
         result: list[Page] = []
@@ -690,7 +731,13 @@ def opened_pages(item: pytest.Item) -> list[tuple[str, Page]]:
         app_pages = _app_open_pages(app)
         if app_pages:
             by_app[app._name] = app_pages
-    return [(app_name, page) for app_name in sorted(by_app) for page in by_app[app_name]]
+    pairs: list[tuple[str, Page]] = []
+    for app_name in sorted(by_app):
+        for page in by_app[app_name]:
+            # Apps sharing My browser's context can both reach one tab; list it once.
+            if all(page is not seen for _, seen in pairs):
+                pairs.append((app_name, page))
+    return pairs
 
 
 def _trace_target(

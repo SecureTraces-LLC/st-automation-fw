@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from playwright.sync_api import BrowserContext, Playwright
+from playwright.sync_api import BrowserContext, Playwright, Route
 from playwright.sync_api import Error as PlaywrightError
 
 from sta_fw import browser_modes
@@ -73,12 +73,17 @@ class _FakeContext:
     def __init__(self, *, state_error: Exception | None, failing: set[str]) -> None:
         self._state_error = state_error
         self.events: list[str] = []
+        self.routes: list[tuple[str, object]] = []
         self.page = _FakePage(failing, self.events)
         self.closed = False
         self.state_calls: list[bool] = []
         self.cookie_list: list[dict[str, object]] = []
         self.live_cookies = False
         self.added: list[list[dict[str, object]]] = []
+
+    def route(self, pattern: str, handler: object) -> None:
+        self.events.append("route")
+        self.routes.append((pattern, handler))
 
     def cookies(self) -> list[dict[str, object]]:
         return self.cookie_list
@@ -110,10 +115,18 @@ class _FakeChromium:
         self._launch_error = launch_error
         self.launches: list[tuple[str, str | None, bool]] = []
         self.script_flags: list[bool] = []
+        self.service_workers: list[str] = []
 
     def launch_persistent_context(
-        self, user_data_dir: str, *, channel: str | None, headless: bool, java_script_enabled: bool
+        self,
+        user_data_dir: str,
+        *,
+        channel: str | None,
+        headless: bool,
+        java_script_enabled: bool,
+        service_workers: str,
     ) -> _FakeContext:
+        self.service_workers.append(service_workers)
         self.launches.append((user_data_dir, channel, headless))
         self.script_flags.append(java_script_enabled)
         if self._launch_error is not None:
@@ -214,7 +227,7 @@ def test_export_refuses_while_the_profile_lock_is_held(tmp_path: Path) -> None:
     assert not (tmp_path / "run").exists()
 
 
-def test_export_opens_each_distinct_http_address_once_and_writes_the_state(
+def test_export_opens_each_http_origin_once_and_writes_the_state(
     tmp_path: Path,
 ) -> None:
     root = _profile_root(tmp_path)
@@ -238,12 +251,7 @@ def test_export_opens_each_distinct_http_address_once_and_writes_the_state(
 
     assert target == files_dir / PROFILE_STATE_FILENAME
     assert pw.chromium.launches == [(str(profile_folder(root)), "msedge", True)]
-    assert pw.context.page.visited == [
-        "http://wms.test:8080/app/",
-        "https://shop.test",
-        "https://shop.test/home?tab=1",
-        "https://shop.test/orders",
-    ]
+    assert pw.context.page.visited == ["http://wms.test:8080/", "https://shop.test/"]
     assert {wait for wait, _ in pw.context.page.goto_options} == {"domcontentloaded"}
     assert pw.context.state_calls == [True]
     assert json.loads(target.read_text(encoding="utf-8")) == _STATE
@@ -585,7 +593,7 @@ def test_export_opens_the_profile_without_javascript(tmp_path: Path) -> None:
     assert pw.chromium.script_flags == [False]
 
 
-def test_export_opens_two_addresses_of_one_origin(tmp_path: Path) -> None:
+def test_export_opens_the_root_of_an_origin_once_for_two_addresses(tmp_path: Path) -> None:
     pw = _FakePlaywright()
 
     _export(
@@ -595,7 +603,7 @@ def test_export_opens_two_addresses_of_one_origin(tmp_path: Path) -> None:
         tmp_path / "run",
     )
 
-    assert pw.context.page.visited == ["https://shop.test/a", "https://shop.test/b"]
+    assert pw.context.page.visited == ["https://shop.test/"]
 
 
 def test_a_folder_under_another_spelling_of_the_output_folder_is_inside_it(
@@ -618,8 +626,35 @@ def test_export_restores_the_cookies_before_it_opens_any_page(tmp_path: Path) ->
 
     _export(pw, root, ["https://shop.test/app"], tmp_path / "run")
 
-    assert pw.context.events == ["add_cookies", "new_page", "goto https://shop.test/app"]
-    assert pw.context.page.visited == ["https://shop.test/app"]
+    assert pw.context.events == ["route", "add_cookies", "new_page", "goto https://shop.test/"]
+
+
+def test_export_answers_every_request_itself_and_keeps_service_workers_out(
+    tmp_path: Path,
+) -> None:
+    pw = _FakePlaywright()
+
+    _export(pw, _profile_root(tmp_path), ["https://shop.test/"], tmp_path / "run")
+
+    assert pw.chromium.service_workers == ["block"]
+    assert [pattern for pattern, _handler in pw.context.routes] == ["**/*"]
+    assert pw.context.routes[0][1] is browser_modes._answer_locally
+
+
+def test_the_local_answer_is_an_empty_html_page() -> None:
+    fulfilled: list[dict[str, object]] = []
+
+    class _Route:
+        def fulfill(self, **kwargs: object) -> None:
+            fulfilled.append(kwargs)
+
+    browser_modes._answer_locally(cast(Route, _Route()))
+
+    [answer] = fulfilled
+    assert answer["status"] == 200
+    assert answer["content_type"] == "text/html"
+    assert answer["body"] == browser_modes._EMPTY_PAGE
+    assert "<script" not in str(answer["body"])
 
 
 def test_export_refuses_a_linked_profile_folder(tmp_path: Path) -> None:

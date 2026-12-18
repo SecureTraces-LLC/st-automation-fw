@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import cast, get_args
 from urllib.parse import quote, urlsplit
 
-from playwright.sync_api import BrowserContext, Playwright
+from playwright.sync_api import BrowserContext, Playwright, Route
 from playwright.sync_api import Error as PlaywrightError
 
 from sta_fw.config import BrowserMode, MyBrowserChannel, Project, SessionFolder
@@ -344,8 +344,15 @@ def restore_profile_cookies(context: BrowserContext, root: Path) -> None:
             context.add_cookies([cookie])  # type: ignore[list-item]
 
 
-def _distinct_addresses(urls: Iterable[str]) -> list[str]:
-    return sorted({url for url in urls if _origin(url) is not None})
+def _distinct_origins(urls: Iterable[str]) -> list[str]:
+    return sorted({origin for url in urls if (origin := _origin(url)) is not None})
+
+
+_EMPTY_PAGE = "<!doctype html><title></title>"
+
+
+def _answer_locally(route: Route) -> None:
+    route.fulfill(status=200, content_type="text/html", body=_EMPTY_PAGE)
 
 
 def export_profile_state(
@@ -358,12 +365,12 @@ def export_profile_state(
 ) -> Path:
     """Copies the sign-in profile's sessions for the given apps into the run's files folder.
 
-    Each app's address is opened once, because a browser hands over an origin's local storage
-    and IndexedDB only for origins it has a page for: the app's own address, not its origin's
-    root, which may send the browser to another origin. JavaScript is off, so no app code runs
-    with the person's sessions before the run's selection is checked; Playwright still reads
-    the storage."""
-    addresses = _distinct_addresses(urls)
+    Each app's origin is opened once, because a browser hands over an origin's local storage
+    and IndexedDB only for origins it has a page for. Every request is answered with an empty
+    page inside the browser and service workers are blocked, so nothing reaches an app before
+    the run's selection is checked, and the cookies stay as the profile and its snapshot hold
+    them."""
+    origins = _distinct_origins(urls)
     profile = profile_folder(root)
     if not profile.is_dir():
         raise BrowserModeError(
@@ -375,19 +382,24 @@ def export_profile_state(
             raise BrowserModeError(profile_in_use_message())
         try:
             context = pw.chromium.launch_persistent_context(
-                str(profile), channel=channel, headless=True, java_script_enabled=False
+                str(profile),
+                channel=channel,
+                headless=True,
+                java_script_enabled=False,
+                service_workers="block",
             )
         except PlaywrightError as exc:
             raise BrowserModeError(
                 f"The sign-in profile could not be opened: {exc.message}"
             ) from None
         try:
+            context.route("**/*", _answer_locally)
             restore_profile_cookies(context, root)
             page = context.new_page()
-            for address in addresses:
+            for origin in origins:
                 with contextlib.suppress(PlaywrightError):
                     page.goto(
-                        address, wait_until="domcontentloaded", timeout=_PROFILE_PAGE_TIMEOUT_MS
+                        origin, wait_until="domcontentloaded", timeout=_PROFILE_PAGE_TIMEOUT_MS
                     )
             fresh = context.storage_state(indexed_db=True)
         except PlaywrightError as exc:
@@ -397,8 +409,6 @@ def export_profile_state(
         finally:
             with contextlib.suppress(PlaywrightError):
                 context.close()
-        # The profile after the snapshot's cookies were put back: a cookie an app deleted while
-        # it loaded stays deleted.
         state = cast(dict[str, object], fresh)
     _write_state(files_dir, Path(PROFILE_STATE_FILENAME), json.dumps(state).encode("utf-8"))
     return files_dir / PROFILE_STATE_FILENAME

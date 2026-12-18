@@ -3,19 +3,24 @@ context the way My browser uses the person's own (the extension itself cannot ru
 
 from __future__ import annotations
 
+import json
 import tempfile
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page
+from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
 from sta_fw import App
 from sta_fw.apps import _ACTIVE_APPS_KEY, MyBrowserProvider, opened_pages
 from sta_fw.browser_modes import (
     MY_BROWSER_ONE_AT_A_TIME,
+    PROFILE_SNAPSHOT_FILENAME,
     PROFILE_STATE_FILENAME,
+    export_profile_state,
     profile_folder,
     profile_lock,
     profile_snapshot,
@@ -67,6 +72,74 @@ def test_sign_in_profile_run_starts_signed_in_and_removes_its_copy_of_the_sessio
     assert not (work / "sign-ins").exists()
     with profile_lock(work) as free:
         assert free is True
+
+
+_STORE_SCRIPT = """async () => {
+  localStorage.setItem("k", "v");
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.open("db", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("s");
+    request.onsuccess = () => { request.result.close(); resolve(true); };
+    request.onerror = () => reject(request.error);
+  });
+}"""
+
+
+def test_the_export_sends_no_request_to_the_site_and_still_copies_all_storage(
+    browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The export uses only the browser type of the running Playwright.
+    playwright = cast(Playwright, SimpleNamespace(chromium=browser.browser_type))
+    root = tmp_path / "sessions"
+    profile_folder(root).mkdir(parents=True)
+    with run_sign_in_site() as site:
+        context = browser.browser_type.launch_persistent_context(
+            str(profile_folder(root)), headless=True
+        )
+        try:
+            page = context.new_page()
+            page.goto(f"{site.base_url}/login")
+            page.evaluate(_STORE_SCRIPT)
+        finally:
+            context.close()
+        cookie = {
+            "name": "session",
+            "value": "kept",
+            "domain": "127.0.0.1",
+            "path": "/",
+            "expires": -1,
+            "httpOnly": True,
+            "secure": False,
+            "sameSite": "Lax",
+        }
+        (profile_folder(root) / PROFILE_SNAPSHOT_FILENAME).write_text(
+            json.dumps({"cookies": [cookie]}), encoding="utf-8"
+        )
+        requests: list[str] = []
+        real_parse = BaseHTTPRequestHandler.parse_request
+
+        def _counting(handler: BaseHTTPRequestHandler) -> bool:
+            parsed = real_parse(handler)
+            requests.append(handler.path)
+            return parsed
+
+        monkeypatch.setattr(BaseHTTPRequestHandler, "parse_request", _counting)
+
+        target = export_profile_state(
+            playwright,
+            root,
+            [f"{site.base_url}/home", f"{site.base_url}/login"],
+            channel=None,
+            files_dir=tmp_path / "run",
+        )
+
+    assert requests == []
+    state = json.loads(target.read_text(encoding="utf-8"))
+    assert [c["name"] for c in state["cookies"]] == ["session"]
+    [origin] = state["origins"]
+    assert origin["origin"] == site.base_url
+    assert origin["localStorage"] == [{"name": "k", "value": "v"}]
+    assert [db["name"] for db in origin["indexedDB"]] == ["db"]
 
 
 def test_sign_in_profile_keeps_a_session_cookie(

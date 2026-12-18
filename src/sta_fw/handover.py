@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -182,15 +184,16 @@ def read_answer(files_dir: Path, key: str) -> Answer | None:
 
 
 def _create_new(path: Path, data: bytes) -> None:
+    """Publishes the whole of `data` at `path` unless something is there already
+    (FileExistsError), so a writer cut short never leaves a part that blocks later answers."""
+    fd, name = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=path.parent)
+    partial = Path(name)
     try:
-        with path.open("xb") as stream:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(data)
-    except FileExistsError:
-        raise
-    except BaseException:
-        # An empty or partial answer would block every later one.
-        path.unlink(missing_ok=True)
-        raise
+        os.link(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def write_answer(files_dir: Path, key: str, answer: Answer) -> bool:

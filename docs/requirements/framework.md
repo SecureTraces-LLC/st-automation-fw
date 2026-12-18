@@ -341,10 +341,11 @@ macOS.
   profile folder, writing only when they changed. Local storage and IndexedDB stay in the profile itself; reading
   them would open a tab for every app without one, in front of the person while they sign in.
 - At run start, after the run's lock is taken (a second process given the same run id is refused first), the
-  run's first process opens the profile hidden with JavaScript off, puts back the same cookies, and opens each
-  app's `ui_url` once, so the app's local storage and IndexedDB are included; Playwright reads them without the
-  app's own code running. It copies the profile's storage state into the run's files folder as it is then, so a
-  cookie an app deleted while it loaded stays deleted.
+  run's first process opens the profile hidden, puts back the same cookies, and opens each app's origin once, so
+  the app's local storage and IndexedDB are included. The browser answers every request itself with an empty
+  page, with JavaScript off and service workers blocked: no request reaches an app before the run's selection is
+  checked, so a refused run changes nothing in a production app, and no cookie is replaced. It copies the
+  profile's storage state into the run's files folder.
   The cookies put back are those in `sta-fw-cookies.json` that the profile lacks and that have not expired; what
   the profile has wins, and a cookie the browser refuses is skipped without keeping out the others.
   Every case context starts from that copy, so cases stay apart from each other and from the profile. The copy is
@@ -373,7 +374,8 @@ macOS.
   they pick when approving the connection, and the browser stay open when the run ends.
 - Cases share the person's browser context, and with it their sessions, so the run uses one worker whatever the
   parallel limit, and the browser is always shown. Review run says why. pytest refuses more than one worker with
-  this mode, from `-n` or from `--tx` (such as `--tx 2*popen`).
+  this mode, counted as pytest-xdist starts them: `-n` after `--maxprocesses`, and each `--tx` spec such as
+  `2*popen`, while `--dist` is not `no`.
 - Each app sets its `timeout_ms` on its own pages, not on the shared context.
 - A case closes only its own tabs when it ends: the tabs its apps opened, and the tabs those opened, decided when
   each tab opens. A tab the person opens, and a popup from one of the person's tabs, stay, also after its opener
@@ -477,7 +479,8 @@ sequenceDiagram
 - While a case waits, its [time limit](#case-time-limit) stands still and other workers keep running.
 - `<run files>/waiting/<key>.json` names the case, variant, title, app, blocker and start time, masked. `<key>.png`
   is a screenshot of the page, left out for a case tagged `no_screenshots` or when `screenshots_on_failure` is
-  `false`. The dashboard writes `<key>.answer` (`continue` or `fail`); the first answer counts. The case removes
+  `false`. The dashboard writes `<key>.answer` (`continue` or `fail`) whole, by a hard link to a finished
+  temporary file; the first answer counts. The case removes
   all three when the wait ends, and the run's end removes what a Stop left. `<key>` is 16 random hex digits, new
   for each wait.
 - The desktop notification uses only tools the system already has: a PowerShell `NotifyIcon` balloon on Windows,

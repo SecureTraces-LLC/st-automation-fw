@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -18,6 +19,7 @@ from sta_fw.handover import (
     WAITING_DIRNAME,
     CaseLink,
     WaitingRequest,
+    _create_new,
     clear_waiting,
     needs_a_person,
     new_waiting_key,
@@ -178,36 +180,58 @@ def test_clearing_also_removes_a_write_a_stop_cut_short(tmp_path: Path) -> None:
     assert _names(tmp_path) == [".notes-x.tmp", f"{_KEY}-x.tmp"]
 
 
+def _listed(folder: Path) -> list[str]:
+    return sorted(entry.name for entry in folder.iterdir())
+
+
+def test_publishing_an_answer_leaves_no_temporary_file(tmp_path: Path) -> None:
+    _create_new(tmp_path / "a.answer", b"continue")
+
+    assert _listed(tmp_path) == ["a.answer"]
+    assert (tmp_path / "a.answer").read_bytes() == b"continue"
+
+
+def test_publishing_over_an_existing_answer_fails_keeps_it_and_leaves_no_temporary_file(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.answer").write_bytes(b"continue")
+
+    with pytest.raises(FileExistsError):
+        _create_new(tmp_path / "a.answer", b"fail")
+
+    assert _listed(tmp_path) == ["a.answer"]
+    assert (tmp_path / "a.answer").read_bytes() == b"continue"
+
+
 def test_a_failed_answer_write_leaves_no_file_and_a_later_answer_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _open(tmp_path)
-    real_open = Path.open
+    folder = tmp_path / WAITING_DIRNAME
+    before = _listed(folder)
+    real_fdopen = os.fdopen
 
     class _Failing:
-        def __init__(self, stream: object) -> None:
+        def __init__(self, stream: Any) -> None:
             self._stream = stream
 
         def __enter__(self) -> _Failing:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
-            cast(Any, self._stream).close()
+            self._stream.close()
 
         def write(self, _data: bytes) -> int:
             raise OSError("disk full")
 
-    def _open_failing(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        stream = real_open(self, mode, *args, **kwargs)
-        return _Failing(stream) if self.suffix == ".answer" else stream
-
     with monkeypatch.context() as patched:
-        patched.setattr(Path, "open", _open_failing)
+        patched.setattr(os, "fdopen", lambda fd, mode: _Failing(real_fdopen(fd, mode)))
         assert write_answer(tmp_path, _KEY, "continue") is False
 
-    assert f"{_KEY}.answer" not in _names(tmp_path)
+    assert _listed(folder) == before
     assert write_answer(tmp_path, _KEY, "fail") is True
     assert read_answer(tmp_path, _KEY) == "fail"
+    assert _listed(folder) == sorted([*before, f"{_KEY}.answer"])
 
 
 def test_clearing_without_a_waiting_folder_is_quiet(tmp_path: Path) -> None:

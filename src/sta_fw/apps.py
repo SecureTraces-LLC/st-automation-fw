@@ -858,22 +858,20 @@ def _looks_like_storage_state(state: object) -> bool:
 
 
 def _xdist_workers(config: pytest.Config) -> int:
-    """How many workers pytest-xdist starts, from `-n` and from `--tx` specs such as `2*popen`."""
-    workers: object = config.getoption("numprocesses", default=None)
-    count = workers if isinstance(workers, int) and not isinstance(workers, bool) else 0
-    if config.getoption("dist", default="no") == "no" and not count:
-        # Without -n or --dist, xdist starts no workers whatever --tx says.
-        return 0
+    """How many workers pytest-xdist starts. By the time plugins configure, xdist has turned
+    `-n` (capped by `--maxprocesses`) into `--tx` specs; it expands each `N*spec` with int(),
+    so `+2*popen` is two and `-1*popen` none, and starts nothing while `--dist` is `no`."""
     specs: object = config.getoption("tx", default=None)
-    from_specs = 0
-    for spec in specs if isinstance(specs, list) else []:
-        times, star, _rest = str(spec).partition("*")
+    if config.getoption("dist", default="no") == "no" or not isinstance(specs, list):
+        return 0
+    count = 0
+    for spec in specs:
+        text = str(spec)
         try:
-            # As xdist reads it: int(), so "+2*popen" is two.
-            from_specs += int(times) if star else 1
+            count += max(int(text[: text.find("*")]), 0)
         except ValueError:
-            from_specs += 1
-    return max(count, from_specs)
+            count += 1
+    return count
 
 
 def configure_apps(config: pytest.Config, project: Project, env_name: str) -> None:

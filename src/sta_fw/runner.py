@@ -245,11 +245,13 @@ def pytest_command(
         "-p",
         "no:cacheprovider",
         *boundary,
-    ]
-    if browser_mode != "my_browser":
         # Also at a limit of 1: a case that ends its worker (the time limit's last resort) then
         # costs that worker only, and xdist's replacement carries on with the run.
-        cmd.extend(["-n", str(parallel_limit), "--dist", "loadgroup"])
+        "-n",
+        str(1 if browser_mode == "my_browser" else parallel_limit),
+        "--dist",
+        "loadgroup",
+    ]
     return cmd
 
 

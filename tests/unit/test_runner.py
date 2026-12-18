@@ -367,8 +367,7 @@ def test_pytest_command_for_my_browser_uses_one_worker_and_headed(tmp_path: Path
 
     assert cmd[cmd.index("--browser-mode") + 1] == "my_browser"
     assert "--headed" in cmd
-    assert "-n" not in cmd
-    assert "--dist" not in cmd
+    assert cmd[cmd.index("-n") + 1] == "1"
 
 
 @pytest.mark.parametrize(
@@ -1146,8 +1145,7 @@ def test_start_run_records_browser_mode_and_forces_my_browser_options(
     cmd = started_cmds[0]
     assert cmd[cmd.index("--browser-mode") + 1] == "my_browser"
     assert "--headed" in cmd
-    assert "-n" not in cmd
-    assert "--dist" not in cmd
+    assert cmd[cmd.index("-n") + 1] == "1"
     assert run.start_note is None
 
     with closing(connect_database(database_path(work))) as conn:

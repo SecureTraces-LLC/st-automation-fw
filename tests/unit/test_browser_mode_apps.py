@@ -325,7 +325,7 @@ def test_my_browser_connects_through_the_extension_once(monkeypatch: pytest.Monk
     assert first is cast(Browser, browser)
     assert second is first
     assert pw.chromium.connects == [
-        ("extension://msedge/Profile%201", extension_headers(_RUN_LABEL), 120_000)
+        ("extension://msedge/Profile%201", extension_headers(_RUN_LABEL), 300_000)
     ]
     assert context.init_scripts == [WEBAUTHN_WATCH_SCRIPT]
     assert provider.visible is True

@@ -59,7 +59,7 @@ MY_BROWSER_ONE_AT_A_TIME = (
     "My browser runs one case at a time: the cases share your own browser and its sign-ins"
 )
 # Long enough for a person to approve the connection in their browser.
-MY_BROWSER_CONNECT_TIMEOUT = timedelta(minutes=2)
+MY_BROWSER_CONNECT_TIMEOUT = timedelta(minutes=5)
 EXTENSION_INSTALL_URL = (
     "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm"
 )

@@ -350,7 +350,7 @@ because the sessions would be copied there with it.
 - The run connects with `chromium.connect_over_cdp("extension://<my_browser>/<my_browser_profile>")`. The
   [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
   must be installed in that profile, and the person approves the connection in the browser. The connect waits up
-  to 2 minutes for that.
+  to 5 minutes for that, since the person first has to notice the connect tab.
 - The browser must already be open. A run never starts it: a browser started by the run would end with the run,
   with every tab the person opened meanwhile. A case that finds it closed fails with "Open Edge first: My browser
   uses the Edge you already have open"; the next case tries again.

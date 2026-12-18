@@ -9,7 +9,17 @@ from collections.abc import Callable
 
 from nicegui import background_tasks, run, ui
 
-from sta_fw.config import Project
+from sta_fw.browser_modes import (
+    BROWSER_MODES,
+    MODE_LABELS,
+    MY_BROWSER_ONE_AT_A_TIME,
+    mode_parallel_limit,
+    mode_shows_browser,
+    profile_in_use_message,
+    runs_one_shown_case,
+)
+from sta_fw.config import BrowserMode, ConfigError, Project
+from sta_fw.dashboard import sign_in_browser
 from sta_fw.dashboard.catalogue_store import (
     CaseRow,
     Pair,
@@ -23,15 +33,37 @@ from sta_fw.dashboard.widgets import (
     labelled_number,
     labelled_select,
     page_link,
+    set_input_value,
     status_line,
     text_list,
 )
-from sta_fw.runner import RunRequest, RunStartError, parallel_limit_bounds, start_run
+from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
+from sta_fw.files import PathOutsideBaseError
+from sta_fw.runner import (
+    RunRequest,
+    RunStartError,
+    parallel_limit_bounds,
+    start_run,
+)
 from sta_fw.runs import is_run_id
 
 _LOG = logging.getLogger(__name__)
 _TRACES_NOTE = "Browser recordings (traces) stay on this computer."
 _SCREENSHOTS_NOTE = "Screenshots of failures are shared in the output folder."
+_SHOWN_NOTE = (
+    "The browser shows while cases run. When a sign-in needs a person (a code, a passkey or a "
+    "captcha), the case waits for you and the dashboard tells you."
+)
+_HIDDEN_NOTE = "The browser stays hidden. A sign-in that needs a person fails at once."
+_SIGN_IN_PROFILE_NOTE = (
+    "Cases start with the sessions of the sign-in profile. Open the sign-in browser to sign in "
+    "once; close it before you start the run."
+)
+_MY_BROWSER_SESSIONS_NOTE = (
+    "Cases run in your own Edge or Chrome. Traces and screenshots of failed cases can hold your "
+    "own sessions."
+)
+_SIGN_IN_POLL_INTERVAL_S = 1.0
 
 
 async def _release_finished_run(run_id: str) -> None:
@@ -58,6 +90,7 @@ class RunSummaryPanel:
         set_starting: Callable[[bool], None],
         cancel: Callable[[], None],
         environment: str | None = None,
+        browser_mode: BrowserMode | None = None,
         missing: tuple[Pair, ...] = (),
     ) -> None:
         self.client = ui.context.client
@@ -69,11 +102,27 @@ class RunSummaryPanel:
         self.environment = (
             environment if environment in project.environments else project.default_environment
         )
+        self.browser_mode: BrowserMode = (
+            browser_mode if browser_mode is not None else project.settings.browser_mode
+        )
         self.missing = missing
-        self.limit_text = str(project.settings.parallel_limit)
+        self.user_limit_text = str(project.settings.parallel_limit)
+        self.user_show_browser = project.settings.show_browser
+        self._syncing_controls = False
         self.starting = False
+        self.launching_sign_in = False
+        self.sign_in_running = False
+        self._watching_sign_in = False
         self.check_revision = 0
         self.checked_summary: PreRunSummary | None = None
+
+    @property
+    def effective_limit_text(self) -> str:
+        return "1" if runs_one_shown_case(self.browser_mode) else self.user_limit_text
+
+    @property
+    def effective_show_browser(self) -> bool:
+        return mode_shows_browser(self.browser_mode, self.user_show_browser)
 
     def open(self, box: ui.element) -> None:
         box.clear()
@@ -106,19 +155,110 @@ class RunSummaryPanel:
                 value=self.environment,
                 on_change=self.set_environment,
             )
+            self.browser_select = labelled_select(
+                "Browser",
+                [(mode, MODE_LABELS[mode]) for mode in BROWSER_MODES],
+                value=self.browser_mode,
+                on_change=self.set_browser_mode,
+            )
             self.limit_input = labelled_number(
                 f"Cases at once ({low} to {high})",
-                value=self.project.settings.parallel_limit,
+                value=mode_parallel_limit(self.browser_mode, self.project.settings.parallel_limit),
                 low=low,
                 high=high,
                 on_change=self.set_limit,
             )
+        self.show_browser_box = ui.checkbox(
+            "Show the browser while cases run",
+            value=self.effective_show_browser,
+            on_change=lambda event: self.set_show_browser(bool(event.value)),
+        )
         self.details = ui.column().classes("gap-2 sta-run-notes")
+        with ui.row().classes("items-center gap-3") as self.sign_in_box:
+            self.sign_in_button = ui.button(
+                "Open sign-in browser", on_click=self.open_sign_in_browser
+            ).props("outline")
+            self.sign_in_status = status_line("").classes("break-words")
         self.status = status_line("").classes("break-words")
         self.error_box = ui.element("div").classes("sta-empty-group")
         with ui.row().classes("items-center gap-3"):
             self.start_button = ui.button("Start run", on_click=self.start)
             self.cancel_button = ui.button("Cancel", on_click=self.cancel).props("outline")
+        state = sign_in_browser.SIGN_IN_BROWSER.state()
+        self.sign_in_running = state.running
+        self._watching_sign_in = state.running
+        if state.running:
+            self.sign_in_status.set_text(state.message or sign_in_browser.RUNNING_MESSAGE)
+        self._sync_mode_controls()
+        self._sync_sign_in_controls()
+        self.sign_in_timer = ui.timer(_SIGN_IN_POLL_INTERVAL_S, self.poll_sign_in_browser)
+
+    def _can_start(self) -> bool:
+        if self.starting or self.checked_summary is None or self.checked_summary.blocked:
+            return False
+        return not (self.browser_mode == "sign_in_profile" and self.sign_in_running)
+
+    def _sync_mode_controls(self) -> None:
+        is_my_browser = runs_one_shown_case(self.browser_mode)
+        set_input_value(self.limit_input, self.effective_limit_text)
+        self.limit_input.props.set_bool("disabled", self.starting or is_my_browser)
+        self._syncing_controls = True
+        try:
+            if bool(self.show_browser_box.value) != self.effective_show_browser:
+                self.show_browser_box.set_value(self.effective_show_browser)
+        finally:
+            self._syncing_controls = False
+        self.show_browser_box.set_enabled(not self.starting and not is_my_browser)
+        self.sign_in_box.set_visibility(self.browser_mode == "sign_in_profile")
+
+    def _sync_sign_in_controls(self) -> None:
+        self.sign_in_button.set_enabled(
+            not self.starting and not self.launching_sign_in and not self.sign_in_running
+        )
+        self.start_button.set_enabled(self._can_start())
+
+    def _apply_sign_in_state(
+        self, state: sign_in_browser.SignInBrowserState, *, started_here: bool = False
+    ) -> None:
+        self.sign_in_running = state.running
+        if state.running:
+            self._watching_sign_in = True
+            self.sign_in_status.set_text(state.message or sign_in_browser.RUNNING_MESSAGE)
+        elif started_here or self._watching_sign_in:
+            self._watching_sign_in = False
+            self.sign_in_status.set_text(state.message or "")
+        self._sync_sign_in_controls()
+
+    def poll_sign_in_browser(self) -> None:
+        if self.start_button.is_deleted:
+            self.sign_in_timer.cancel()
+            return
+        self._apply_sign_in_state(sign_in_browser.SIGN_IN_BROWSER.state())
+
+    async def open_sign_in_browser(self) -> None:
+        if (
+            self.starting
+            or self.launching_sign_in
+            or self.sign_in_running
+            or self.start_button.is_deleted
+        ):
+            return
+        self.launching_sign_in = True
+        self._sync_sign_in_controls()
+        try:
+            state = await run.io_bound(
+                sign_in_browser.launch_sign_in_browser, self.project, self.environment
+            )
+        except Exception as exc:
+            _LOG.warning("Opening the sign-in browser failed: %s", type(exc).__name__)
+            state = sign_in_browser.SignInBrowserState(
+                running=False, message=sign_in_browser.FAILED_MESSAGE
+            )
+        finally:
+            self.launching_sign_in = False
+        if self.start_button.is_deleted:
+            return
+        self._apply_sign_in_state(state, started_here=True)
 
     def check_inputs(self) -> None:
         self.check_revision += 1
@@ -128,7 +268,7 @@ class RunSummaryPanel:
         self.status.set_text("Checking if the run can start…")
         background_tasks.create(
             self.check_summary(
-                self.check_revision, self.environment, _parse_limit(self.limit_text)
+                self.check_revision, self.environment, _parse_limit(self.effective_limit_text)
             ),
             name="Check pre-run summary",
         )
@@ -157,9 +297,22 @@ class RunSummaryPanel:
             if summary.serial_keys:
                 keys = ", ".join(summary.serial_keys)
                 ui.label(f"These groups run one case at a time: {keys}")
+            if (
+                not runs_one_shown_case(self.browser_mode)
+                and self.effective_show_browser
+                and not can_show_browser()
+            ):
+                ui.label(f"{NO_DISPLAY_NOTE}.")
+            else:
+                ui.label(_SHOWN_NOTE if self.effective_show_browser else _HIDDEN_NOTE)
             ui.label(_TRACES_NOTE)
             if summary.screenshots_published:
                 ui.label(_SCREENSHOTS_NOTE)
+            if self.browser_mode == "sign_in_profile":
+                ui.label(_SIGN_IN_PROFILE_NOTE)
+            elif self.browser_mode == "my_browser":
+                ui.label(MY_BROWSER_ONE_AT_A_TIME)
+                ui.label(_MY_BROWSER_SESSIONS_NOTE)
             if summary.blocked:
                 text_list(list(summary.problems), label="Problems to fix before starting")
         self.status.set_text(
@@ -167,7 +320,7 @@ class RunSummaryPanel:
             if summary.blocked
             else "Ready to start."
         )
-        self.start_button.set_enabled(not summary.blocked and not self.starting)
+        self._sync_sign_in_controls()
 
     def set_environment(self, value: str) -> None:
         if self.starting or self.start_button.is_deleted:
@@ -175,10 +328,38 @@ class RunSummaryPanel:
         self.environment = value
         self.check_inputs()
 
-    def set_limit(self, value: str) -> None:
+    def set_browser_mode(self, value: str) -> None:
         if self.starting or self.start_button.is_deleted:
             return
-        self.limit_text = value
+        mode = next((known for known in BROWSER_MODES if known == value), None)
+        if mode is None or mode == self.browser_mode:
+            return
+        limit_changes = runs_one_shown_case(self.browser_mode) or runs_one_shown_case(mode)
+        self.browser_mode = mode
+        self._sync_mode_controls()
+        if limit_changes:
+            self.check_inputs()
+        elif self.checked_summary is not None:
+            self.render_details(self.checked_summary)
+        else:
+            self._sync_sign_in_controls()
+
+    def set_show_browser(self, value: bool) -> None:
+        if (
+            self._syncing_controls
+            or self.starting
+            or self.start_button.is_deleted
+            or runs_one_shown_case(self.browser_mode)
+        ):
+            return
+        self.user_show_browser = value
+        if self.checked_summary is not None:
+            self.render_details(self.checked_summary)
+
+    def set_limit(self, value: str) -> None:
+        if self.starting or self.start_button.is_deleted or runs_one_shown_case(self.browser_mode):
+            return
+        self.user_limit_text = value
         self.check_inputs()
 
     async def start(self) -> None:
@@ -187,17 +368,47 @@ class RunSummaryPanel:
         summary = self.checked_summary
         if summary is None or summary.blocked or summary.parallel_limit is None:
             return
+        if (
+            self.browser_mode == "sign_in_profile"
+            and sign_in_browser.SIGN_IN_BROWSER.state().running
+        ):
+            self.poll_sign_in_browser()
+            self.show_error(f"{profile_in_use_message()}.", None)
+            return
         self.starting = True
         self.set_starting(True)
         self.set_inputs_enabled(False)
         self.error_box.clear()
         self.status.set_text("Starting the run…")
+        if self.browser_mode == "sign_in_profile":
+            try:
+                profile_free = await run.io_bound(
+                    sign_in_browser.profile_is_free, self.project, os.environ
+                )
+            except (ConfigError, PathOutsideBaseError) as exc:
+                masker = await run.io_bound(display_masker, self.project, os.environ)
+                message = hide_paths(masker, str(exc))
+                self.show_error(
+                    f"{message.rstrip('.')}. "
+                    "Check the run settings or go to Setup, then try again.",
+                    None,
+                )
+                return
+            except OSError as exc:
+                _LOG.warning("Checking the sign-in profile lock failed: %s", type(exc).__name__)
+                self.show_error("Check Setup, then try again.", None)
+                return
+            if not profile_free:
+                self.show_error(f"{profile_in_use_message()}.", None)
+                return
         request = RunRequest(
             project_root=self.project.root,
             environment=summary.environment,
             selection=tuple(case.pair for case in self.cases),
             label=self.label,
             parallel_limit=summary.parallel_limit,
+            show_browser=self.effective_show_browser,
+            browser_mode=self.browser_mode,
         )
         try:
             started = await run.io_bound(RUNS.start, start_run, request)
@@ -234,7 +445,14 @@ class RunSummaryPanel:
         self.status.set_text(f"The run did not start. {message}")
 
     def set_inputs_enabled(self, enabled: bool) -> None:
-        self.start_button.set_enabled(enabled)
+        is_my_browser = runs_one_shown_case(self.browser_mode)
         self.cancel_button.set_enabled(enabled)
-        for native in (self.environment_select, self.limit_input):
-            native.props.set_bool("disabled", not enabled)
+        self.environment_select.props.set_bool("disabled", not enabled)
+        self.browser_select.props.set_bool("disabled", not enabled)
+        self.limit_input.props.set_bool("disabled", not enabled or is_my_browser)
+        self.show_browser_box.set_enabled(enabled and not is_my_browser)
+        if enabled:
+            self._sync_sign_in_controls()
+        else:
+            self.sign_in_button.disable()
+            self.start_button.disable()

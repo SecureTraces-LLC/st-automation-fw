@@ -14,8 +14,10 @@ class BasePage:
 
     def __init__(self, page: Page | App) -> None:
         self.page: Page = page.page if isinstance(page, App) else page
+        self._app = page if isinstance(page, App) else None
 
     def open(self) -> Self:
-        # Relative to the context's base_url, which the app config sets.
-        self.page.goto(self.path)
+        # Made absolute from the app's ui_url: a My browser context has no base_url. A bare page
+        # still goes relative to its context's base_url.
+        self.page.goto(self.path if self._app is None else self._app.address(self.path))
         return self

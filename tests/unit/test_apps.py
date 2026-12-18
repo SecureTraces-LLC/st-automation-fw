@@ -15,7 +15,7 @@ from sta_fw.config import AppEnvironment
 from tests.conftest import default_playwright_browsers_path
 
 
-class _FailingBrowserProvider:
+class _FailingBrowserProvider(BrowserProvider):
     def get_browser(self) -> Browser:
         pytest.fail("Browser provider must not be called in unit tests")
 
@@ -401,6 +401,10 @@ def test_app_page_closes_context_and_stays_unused_when_new_page_raises() -> None
             self.timeout: int | None = None
             self.tracing = _FakeTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             self.timeout = timeout
 
@@ -417,7 +421,7 @@ def test_app_page_closes_context_and_stays_unused_when_new_page_raises() -> None
             del base_url
             return context
 
-    class _StaticProvider:
+    class _StaticProvider(BrowserProvider):
         def get_browser(self) -> Browser:
             return cast(Browser, _ContextBrowser())
 
@@ -471,6 +475,10 @@ def test_app_page_starts_tracing_and_release_stops_or_saves_trace(tmp_path: Path
             self.tracing = _FakeTracing(stop_error=stop_error)
             self.page = object()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
 
@@ -486,7 +494,7 @@ def test_app_page_starts_tracing_and_release_stops_or_saves_trace(tmp_path: Path
                 del base_url
                 return context
 
-        class _Provider:
+        class _Provider(BrowserProvider):
             def get_browser(self) -> Browser:
                 return cast(Browser, _Browser())
 
@@ -561,6 +569,10 @@ def test_release_refuses_symlinked_traces_folder_and_file_and_stops_tracing(
             self.closed = False
             self.tracing = _FakeTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
 
@@ -576,7 +588,7 @@ def test_release_refuses_symlinked_traces_folder_and_file_and_stops_tracing(
                 del base_url
                 return context
 
-        class _Provider:
+        class _Provider(BrowserProvider):
             def get_browser(self) -> Browser:
                 return cast(Browser, _Browser())
 
@@ -652,6 +664,10 @@ def test_app_page_closes_context_when_tracing_start_raises() -> None:
             self.closed = False
             self.tracing = _BrokenTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
 
@@ -668,7 +684,7 @@ def test_app_page_closes_context_when_tracing_start_raises() -> None:
             del base_url
             return context
 
-    class _Provider:
+    class _Provider(BrowserProvider):
         def get_browser(self) -> Browser:
             return cast(Browser, _Browser())
 
@@ -725,6 +741,10 @@ def test_opened_pages_returns_only_apps_with_opened_pages_sorted() -> None:
             self._page = page
             self.tracing = _FakeTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
 
@@ -742,7 +762,7 @@ def test_opened_pages_returns_only_apps_with_opened_pages_sorted() -> None:
                 del base_url
                 return ctx
 
-        class _Provider:
+        class _Provider(BrowserProvider):
             def get_browser(self) -> Browser:
                 return cast(Browser, _Browser())
 
@@ -804,6 +824,10 @@ def test_opened_pages_includes_popup_pages_in_order_and_skips_closed_pages() -> 
             self.pages = pages
             self.tracing = _FakeTracing()
 
+        def add_init_script(self, script: str) -> None:
+
+            del script
+
         def set_default_timeout(self, timeout: int) -> None:
             del timeout
 
@@ -823,7 +847,7 @@ def test_opened_pages_includes_popup_pages_in_order_and_skips_closed_pages() -> 
             del base_url
             return ctx
 
-    class _Provider:
+    class _Provider(BrowserProvider):
         def get_browser(self) -> Browser:
             return cast(Browser, _Browser())
 

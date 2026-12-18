@@ -11,11 +11,12 @@ from typing import cast
 import pytest
 
 from sta_fw import cli, setup_checks
-from sta_fw.config import Project
+from sta_fw.config import BrowserMode, Project
 from sta_fw.folders import Folders
+from sta_fw.handover import WaitingRequest, new_waiting_key
 from sta_fw.masking import Masker
 from sta_fw.run_progress import RunSnapshot
-from sta_fw.runner import RunningRun
+from sta_fw.runner import RunningRun, RunRequest, RunStartError
 from sta_fw.setup_checks import CheckResult, CheckStatus, InstallFix
 from sta_fw.tools import TESTED_ALLURE_VERSION
 
@@ -219,6 +220,7 @@ class _EndedRun:
     run_id = "20261217T090000Z_HOST_ended1"
     end_note = "The end of the run could not be recorded; the run history shows it as running"
     backup_note = "Backup failed: the output folder is not writable"
+    start_note = None
 
     def poll(self) -> bool:
         return False
@@ -264,6 +266,7 @@ class _PluginBackedUpRun:
     run_id = _EndedRun.run_id
     end_note = None
     backup_note = None
+    start_note: str | None = None
 
     def __init__(self, snapshot: RunSnapshot) -> None:
         self.snapshot = snapshot
@@ -298,3 +301,169 @@ def test_run_end_prints_the_backup_note_from_the_history(
     assert lines[0] == f"Run {_EndedRun.run_id} started"
     assert lines[1].startswith(f"Run {_EndedRun.run_id} passed (1 passed)")
     assert lines[2:] == printed
+
+
+def _run_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> list[RunRequest]:
+    (tmp_path / "automation.yaml").write_text("name: Demo\n", encoding="utf-8")
+    (tmp_path / "environments").mkdir()
+    (tmp_path / "environments" / "qa.yaml").write_text("apps: {}\n", encoding="utf-8")
+    (tmp_path / "selection.json").write_text(
+        '[{"case_id": "ORD-1", "variant_id": ""}]', encoding="utf-8"
+    )
+    requests: list[RunRequest] = []
+
+    def start_run(request: RunRequest) -> RunningRun:
+        requests.append(request)
+        raise RunStartError("stop here")
+
+    monkeypatch.setattr(cli, "start_run", start_run)
+    code = cli.main(
+        ["--project", str(tmp_path), "run", "--env", "qa", "--selection", "selection.json", *flags]
+    )
+    assert code == 2
+    return requests
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [([], None), (["--show-browser"], True), (["--hide-browser"], False)],
+    ids=["project-setting", "shown", "hidden"],
+)
+def test_run_passes_the_browser_choice_to_the_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], expected: bool | None
+) -> None:
+    [request] = _run_with(tmp_path, monkeypatch, flags)
+
+    assert request.show_browser is expected
+
+
+def test_run_refuses_both_browser_flags_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        _run_with(tmp_path, monkeypatch, ["--show-browser", "--hide-browser"])
+
+    assert exit_info.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([], None),
+        (["--browser-mode", "clean"], "clean"),
+        (["--browser-mode", "sign_in_profile"], "sign_in_profile"),
+        (["--browser-mode", "my_browser"], "my_browser"),
+    ],
+    ids=["default", "clean", "sign-in-profile", "my-browser"],
+)
+def test_run_passes_the_browser_mode_to_the_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    expected: BrowserMode | None,
+) -> None:
+    [request] = _run_with(tmp_path, monkeypatch, flags)
+
+    assert request.browser_mode == expected
+
+
+def test_run_refuses_an_unknown_browser_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        _run_with(tmp_path, monkeypatch, ["--browser-mode", "invalid"])
+
+    assert exit_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_run_help_lists_browser_mode_next_to_show_browser(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["run", "--help"])
+
+    assert exit_info.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--browser-mode {clean,sign_in_profile,my_browser}" in help_text
+    assert help_text.index("--show-browser") < help_text.index("--browser-mode")
+
+
+class _WaitingRun:
+    run_id = "20261218T090000Z_HOST_waiter"
+
+    def __init__(self, files_dir: Path) -> None:
+        self.files_dir = files_dir
+
+
+def _wait(files_dir: Path, case_id: str, variant_id: str, blocker: str) -> WaitingRequest:
+    return WaitingRequest.open(
+        files_dir,
+        new_waiting_key(),
+        case_id=case_id,
+        variant_id=variant_id,
+        case_title="Place an order",
+        app="shop",
+        blocker=blocker,
+        screenshot=None,
+    )
+
+
+def test_a_waiting_case_is_printed_once_until_it_stops_waiting(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = cast(RunningRun, _WaitingRun(tmp_path))
+    shown: set[str] = set()
+    request = _wait(tmp_path, "ORD-1", "card", "A one-time code is needed")
+
+    cli._print_waiting(run, shown, Masker([]))
+    cli._print_waiting(run, shown, Masker([]))
+
+    assert capsys.readouterr().out.splitlines() == [
+        "ORD-1[card] waits for you: A one-time code is needed. "
+        "Finish it in the browser window, or answer it on the dashboard"
+    ]
+    request.close()
+    cli._print_waiting(run, shown, Masker([]))
+    assert shown == set()
+    _wait(tmp_path, "ORD-1", "card", "A one-time code is needed")
+    cli._print_waiting(run, shown, Masker([]))
+    assert "ORD-1[card] waits for you" in capsys.readouterr().out
+
+
+def test_waiting_cases_without_a_variant_are_named_by_case_and_masked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = cast(RunningRun, _WaitingRun(tmp_path))
+    _wait(tmp_path, "ORD-2", "", "code synthetic-token-1")
+
+    cli._print_waiting(run, set(), Masker(["synthetic-token-1"]))
+
+    assert capsys.readouterr().out.startswith("ORD-2 waits for you: code ****.")
+
+
+def test_nothing_is_printed_when_no_case_waits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli._print_waiting(cast(RunningRun, _WaitingRun(tmp_path)), set(), Masker([]))
+
+    assert capsys.readouterr().out == ""
+
+
+class _NotedRun(_PluginBackedUpRun):
+    start_note = "No display was found, so the browser stays hidden with synthetic-token-1"
+
+
+def test_the_start_note_is_printed_after_the_started_line_and_masked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = _NotedRun(_ended_snapshot(None))
+
+    cli._follow(cast(RunningRun, run), Masker(["synthetic-token-1"]))
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"Run {_EndedRun.run_id} started"
+    assert lines[1] == "No display was found, so the browser stays hidden with ****"

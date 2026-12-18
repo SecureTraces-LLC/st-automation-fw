@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import json
 import sys
 import threading
+import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
+from urllib.parse import urljoin
 
 import httpx
 import pytest
@@ -17,16 +21,44 @@ from playwright.sync_api import (
     BrowserContext,
     BrowserType,
     Expect,
+    Locator,
     Page,
     Playwright,
     sync_playwright,
 )
 from playwright.sync_api import Error as PlaywrightError
 
-from sta_fw.config import AppEnvironment, ConfigError, Project, resolve_inside
+from sta_fw.blockers import WEBAUTHN_WATCH_SCRIPT, name_blocker, read_page_facts
+from sta_fw.browser_modes import (
+    BROWSER_MODES,
+    MY_BROWSER_CONNECT_TIMEOUT,
+    MY_BROWSER_ONE_AT_A_TIME,
+    PROFILE_STATE_FILENAME,
+    BrowserModeError,
+    app_ui_urls,
+    export_profile_state,
+    extension_headers,
+    extension_url,
+    my_browser_connect_failed,
+    my_browser_is_open,
+    my_browser_not_open,
+    profile_channel,
+    read_storage_state,
+)
+from sta_fw.config import (
+    AppEnvironment,
+    BrowserMode,
+    ConfigError,
+    MyBrowserChannel,
+    Project,
+    resolve_inside,
+)
+from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import write_inside
+from sta_fw.handover import POLL_MS, CaseLink, wait_for_person
 from sta_fw.records import case_record
 from sta_fw.runs import RUN_KEY
+from sta_fw.saved_sign_ins import SAVED_SIGN_INS_KEY, SavedSignIns
 from sta_fw.secrets import Secret, secret_name_for_message
 from sta_fw.secrets import secret as read_secret
 from sta_fw.steps import item_case_and_variant, trace_filename
@@ -34,22 +66,41 @@ from sta_fw.steps import item_case_and_variant, trace_filename
 SUPPORTED_BROWSERS: tuple[str, ...] = ("chromium", "firefox", "webkit")
 
 APPS_USED_KEY: pytest.StashKey[list[str]] = pytest.StashKey()
-BROWSER_PROVIDER_KEY: pytest.StashKey[BrowserProvider] = pytest.StashKey()
+BROWSER_PROVIDER_KEY: pytest.StashKey[AnyBrowserProvider] = pytest.StashKey()
+BROWSER_MODE_KEY: pytest.StashKey[BrowserMode] = pytest.StashKey()
+# Why the run's browser differs from what was asked, for the report header.
+BROWSER_NOTE_KEY: pytest.StashKey[str] = pytest.StashKey()
 _ACTIVE_APPS_KEY: pytest.StashKey[list[App]] = pytest.StashKey()
 
 _BROWSER_PROVIDER_FIXTURE = "_sta_fw_browser_provider"
+# How long a saved sign-in may take to show the signed-in page before it counts as expired.
+SAVED_SIGN_IN_CHECK = timedelta(seconds=10)
+# How long a sign-in may take before something on the page is taken to need a person.
+SIGN_IN_WITHIN = timedelta(seconds=20)
+# A blocker counts once it is still there a poll later, so a page passing through one does not.
+_BLOCKER_SIGHTINGS = 2
 
 
 class AppConfigError(Exception):
     pass
 
 
+type StorageState = dict[str, Any]
+
+
 class BrowserProviderProtocol(Protocol):
+    @property
+    def mode(self) -> BrowserMode: ...
+
     def get_browser(self) -> Browser: ...
+
+    def start_state(self) -> StorageState | None: ...
 
 
 class BrowserProvider:
-    """Starts one Playwright browser per worker lazily on first page access."""
+    """Starts one Playwright browser per worker lazily on first page access (Clean browser)."""
+
+    mode: BrowserMode = "clean"
 
     def __init__(self, browser_name: str = "chromium", *, headed: bool = False) -> None:
         if browser_name not in SUPPORTED_BROWSERS:
@@ -64,6 +115,15 @@ class BrowserProvider:
     @property
     def start_count(self) -> int:
         return self._start_count
+
+    @property
+    def visible(self) -> bool:
+        """Whether the browser windows show, so a person can finish a step in them."""
+        return self._headed
+
+    def start_state(self) -> StorageState | None:
+        """The browser storage every case context starts from; None for an empty one."""
+        return None
 
     def _browser_type(self, pw: Playwright) -> BrowserType:
         if self._browser_name == "chromium":
@@ -102,6 +162,120 @@ class BrowserProvider:
                     pw.stop()
 
 
+class ProfileBrowserProvider(BrowserProvider):
+    """Sign-in profile: case contexts start from the sessions the run copied from the profile."""
+
+    mode: BrowserMode = "sign_in_profile"
+
+    def __init__(self, browser_name: str = "chromium", *, headed: bool = False) -> None:
+        super().__init__(browser_name, headed=headed)
+        # The run's files folder, which holds the copy of the profile's sessions.
+        self.files_dir: Path | None = None
+        self._state: StorageState | None = None
+
+    def start_state(self) -> StorageState | None:
+        if self._state is None:
+            if self.files_dir is None:
+                raise AppConfigError("The sign-in profile's sessions were not copied for this run")
+            loaded = read_storage_state(self.files_dir, Path(PROFILE_STATE_FILENAME))
+            if loaded is None:
+                raise AppConfigError("The sign-in profile's sessions could not be read")
+            self._state = loaded
+        return self._state
+
+
+class MyBrowserProvider:
+    """My browser: the person's own Edge or Chrome, reached through the Playwright Extension.
+
+    Cases share its one context, and with it the person's sessions, so they run one at a time.
+    The first app a case opens owns the case's trace, and its release closes every tab opened in
+    the context during the case, whichever page opened it."""
+
+    mode: BrowserMode = "my_browser"
+
+    def __init__(self, channel: MyBrowserChannel, profile: str, run_label: str) -> None:
+        self._channel: MyBrowserChannel = channel
+        self._profile = profile
+        self._run_label = run_label
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+        self._failure: str | None = None
+        self.case_owner: App | None = None
+        # The case's own tabs: those its apps opened, and the tabs those opened.
+        self.case_pages: list[Page] = []
+
+    @property
+    def visible(self) -> bool:
+        return True
+
+    def start_state(self) -> StorageState | None:
+        return None
+
+    def _track_page(self, page: Page) -> None:
+        # Decided when the tab opens, while its opener is known: once the opener closes, a
+        # popup from one of the person's own tabs would look like any tab without one.
+        opener: Page | None = None
+        with contextlib.suppress(PlaywrightError):
+            opener = page.opener()
+        if opener is not None and opener in self.case_pages and page not in self.case_pages:
+            self.case_pages.append(page)
+
+    def get_browser(self) -> Browser:
+        if self._failure is not None:
+            # One failed connect is enough; later cases do not each wait for it again.
+            raise AppConfigError(self._failure)
+        if self._browser is None:
+            if not my_browser_is_open(self._channel):
+                # Not cached: the person can open it and the next case connects.
+                raise AppConfigError(my_browser_not_open(self._channel))
+            pw = sync_playwright().start()
+            try:
+                browser = pw.chromium.connect_over_cdp(
+                    extension_url(self._channel, self._profile),
+                    headers=extension_headers(self._run_label),
+                    timeout=MY_BROWSER_CONNECT_TIMEOUT.total_seconds() * 1000,
+                )
+                if not browser.contexts:
+                    browser.close()
+                    raise PlaywrightError("the browser offered no window to use")
+                context = browser.contexts[0]
+                context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
+                context.on("page", self._track_page)
+            except PlaywrightError as exc:
+                with contextlib.suppress(PlaywrightError):
+                    pw.stop()
+                lines = exc.message.strip().splitlines()
+                self._failure = my_browser_connect_failed(
+                    self._channel, self._profile, lines[0] if lines else type(exc).__name__
+                )
+                raise AppConfigError(self._failure) from None
+            except BaseException:
+                with contextlib.suppress(PlaywrightError):
+                    pw.stop()
+                raise
+            self._playwright = pw
+            self._browser = browser
+        return self._browser
+
+    def close(self) -> None:
+        browser = self._browser
+        pw = self._playwright
+        self._browser = None
+        self._playwright = None
+        try:
+            if browser is not None:
+                # Disconnects; the person's browser and their own tabs stay open.
+                with contextlib.suppress(PlaywrightError):
+                    browser.close()
+        finally:
+            if pw is not None:
+                with contextlib.suppress(PlaywrightError):
+                    pw.stop()
+
+
+type AnyBrowserProvider = BrowserProvider | MyBrowserProvider
+
+
 class App:
     """Base class for project apps under apps/<app>/actions.py."""
 
@@ -123,6 +297,9 @@ class App:
         self._api: httpx.Client | None = None
         self._api_lock = threading.Lock()
         self._used = False
+        self._link = CaseLink()
+        self._shares_context = False
+        self._saved_sign_ins: SavedSignIns | None = None
         # Per-app Expect keeps each app's timeout separate from Playwright's global default.
         self._expect = Expect()
         self._expect.set_options(timeout=config.timeout_ms)
@@ -147,14 +324,40 @@ class App:
                 raise AppConfigError(
                     f"{self._name} has no ui_url in environment {self._environment}"
                 )
-            browser = self._browser_provider.get_browser()
-            context = browser.new_context(base_url=ui_url)
+            provider = self._browser_provider
+            browser = provider.get_browser()
+            mine = provider if isinstance(provider, MyBrowserProvider) else None
+            shared = mine is not None
+            # A context traces once: in the shared context only the case's first app traces.
+            traces = mine is None or mine.case_owner is None
+            if mine is not None:
+                # The person's own context: no base_url, and the WebAuthn watch is added once.
+                context = browser.contexts[0]
+                if traces:
+                    mine.case_owner = self
+                    mine.case_pages.clear()
+            else:
+                state = provider.start_state()
+                context = (
+                    browser.new_context(base_url=ui_url)
+                    if state is None
+                    else browser.new_context(base_url=ui_url, storage_state=state)  # type: ignore[arg-type]
+                )
             tracing_started = False
+            page: Page | None = None
             try:
-                context.set_default_timeout(self._config.timeout_ms)
-                context.tracing.start(screenshots=True, snapshots=True, sources=False)
-                tracing_started = True
+                if not shared:
+                    # Shared, the context's default would be the last app's for every app.
+                    context.set_default_timeout(self._config.timeout_ms)
+                    context.add_init_script(WEBAUTHN_WATCH_SCRIPT)
+                if traces:
+                    context.tracing.start(screenshots=True, snapshots=True, sources=False)
+                    tracing_started = True
                 page = context.new_page()
+                if shared:
+                    page.set_default_timeout(self._config.timeout_ms)
+                    if isinstance(provider, MyBrowserProvider):
+                        provider.case_pages.append(page)
             except BaseException:
                 try:
                     if tracing_started:
@@ -162,11 +365,17 @@ class App:
                             context.tracing.stop()
                 finally:
                     with contextlib.suppress(PlaywrightError):
-                        context.close()
+                        if not shared:
+                            context.close()
+                        elif page is not None:
+                            page.close()
+                    if mine is not None and mine.case_owner is self:
+                        mine.case_owner = None
                 raise
+            self._shares_context = shared
             self._context = context
             self._page = page
-            self._tracing_started = True
+            self._tracing_started = tracing_started
             self._used = True
         return self._page
 
@@ -198,6 +407,99 @@ class App:
     def expect(self) -> Expect:
         return self._expect
 
+    def address(self, url: str) -> str:
+        """`url` made absolute against the app's ui_url, as a page's base URL would."""
+        return url if self._config.ui_url is None else urljoin(self._config.ui_url, url)
+
+    def use_saved_sign_in(
+        self, signed_in: Locator, *, url: str = "/", within: timedelta = SAVED_SIGN_IN_CHECK
+    ) -> bool:
+        """Loads this app's saved sign-in for the environment, opens `url` and returns True once
+        `signed_in` shows. Returns False when there is none, or when it no longer works: it is
+        then forgotten and the browser is left signed out.
+
+        With the Sign-in profile or My browser, the browser already holds the sessions: this
+        opens `url` and returns whether `signed_in` shows, without saving or forgetting anything."""
+        if self._browser_provider.mode != "clean":
+            return self._shows_signed_in(signed_in, url, within)
+        store = self._saved_sign_ins
+        raw = None if store is None else store.read(self._name, self._config.ui_url)
+        if store is None or raw is None:
+            return False
+        try:
+            state: object = json.loads(raw)
+        except ValueError:
+            state = None
+        page = self.page
+        if not _looks_like_storage_state(state):
+            # Not a storage state: forgotten. A browser error below is not the file's fault
+            # and leaves it in place.
+            store.forget(self._name, self._config.ui_url, only=raw)
+            return False
+        page.context.set_storage_state(state)  # type: ignore[arg-type]
+        if self._shows_signed_in(signed_in, url, within):
+            return True
+        # Only the one this case read: another worker may have saved a working one meanwhile.
+        store.forget(self._name, self._config.ui_url, only=raw)
+        page.context.set_storage_state({"cookies": [], "origins": []})
+        return False
+
+    def _shows_signed_in(self, signed_in: Locator, url: str, within: timedelta) -> bool:
+        self.page.goto(self.address(url))
+        try:
+            signed_in.wait_for(state="visible", timeout=within.total_seconds() * 1000)
+        except PlaywrightError:
+            return False
+        return True
+
+    def wait_until_signed_in(
+        self, signed_in: Locator, *, within: timedelta = SIGN_IN_WITHIN
+    ) -> None:
+        """Waits until `signed_in` shows, then saves this app's sign-in for later cases and runs.
+
+        When the page shows a captcha, a browser check, a one-time code field or a passkey prompt,
+        or `signed_in` does not show within `within`, the browser goes to a person: in a run with
+        a visible browser, the case waits for them (the case time limit stands still); otherwise it
+        fails at once. The case goes on once `signed_in` shows or the person presses Continue on
+        the dashboard."""
+        page = self.page
+        ends = time.monotonic() + within.total_seconds()
+        seen: str | None = None
+        sightings = 0
+        blocker: str | None = None
+        while blocker is None:
+            if signed_in.is_visible():
+                self._save_sign_in()
+                return
+            try:
+                found = name_blocker(read_page_facts(page))
+            except PlaywrightError:
+                # The page navigated during the read, as a sign-in usually does; look again.
+                found = None
+            sightings = sightings + 1 if found is not None and found == seen else 1
+            seen = found
+            if found is not None and sightings >= _BLOCKER_SIGHTINGS:
+                blocker = found
+            elif time.monotonic() >= ends:
+                blocker = (
+                    f"Signing in to {self._name} did not finish within "
+                    f"{int(within.total_seconds())}s; something on the page may need you"
+                )
+            else:
+                page.wait_for_timeout(POLL_MS)
+        if wait_for_person(
+            page, blocker, app=self._name, link=self._link, done=signed_in.is_visible
+        ):
+            self._save_sign_in()
+
+    def _save_sign_in(self) -> None:
+        store = self._saved_sign_ins
+        # Only a context of its own: My browser's holds all of the person's sessions.
+        if store is None or self._context is None or self._shares_context:
+            return
+        state = self._context.storage_state(indexed_db=True)
+        store.save(self._name, self._config.ui_url, json.dumps(state).encode("utf-8"))
+
     def _release(
         self,
         *,
@@ -205,10 +507,15 @@ class App:
         trace_base: Path | None = None,
     ) -> bool:
         context = self._context
+        own_pages = _app_open_pages(self) if self._shares_context else []
+        shared = self._shares_context
+        provider = self._browser_provider
+        owns_case = isinstance(provider, MyBrowserProvider) and provider.case_owner is self
         tracing_started = self._tracing_started
         self._context = None
         self._page = None
         self._tracing_started = False
+        self._shares_context = False
         trace_saved = False
         try:
             if context is not None:
@@ -216,8 +523,17 @@ class App:
                     if tracing_started:
                         trace_saved = _stop_tracing(context, trace_path, trace_base)
                 finally:
-                    with contextlib.suppress(PlaywrightError):
-                        context.close()
+                    if shared:
+                        # Only this case's tabs; the person's context and tabs stay.
+                        for page in own_pages:
+                            with contextlib.suppress(PlaywrightError):
+                                page.close()
+                        if owns_case and isinstance(provider, MyBrowserProvider):
+                            provider.case_owner = None
+                            provider.case_pages.clear()
+                    else:
+                        with contextlib.suppress(PlaywrightError):
+                            context.close()
         finally:
             with self._api_lock:
                 api = self._api
@@ -364,10 +680,35 @@ def _stop_tracing(
     return saved
 
 
+def _pages_opened_by(first: Page, pages: list[Page]) -> list[Page]:
+    """`first` and every page it opened, directly or through another such page."""
+    mine = [first]
+    found = True
+    while found:
+        found = False
+        for page in pages:
+            if page in mine:
+                continue
+            with contextlib.suppress(PlaywrightError):
+                if page.opener() in mine:
+                    mine.append(page)
+                    found = True
+    return [page for page in mine if not page.is_closed()]
+
+
 def _app_open_pages(app: App) -> list[Page]:
     context = app._context
     if context is None:
         return []
+    if app._shares_context:
+        # The person's context holds their tabs too; only the case's own pages count. The app
+        # that owns the case also takes the tabs no longer linked to an opener, such as a popup
+        # whose opener the case closed.
+        mine = [] if app._page is None else _pages_opened_by(app._page, list(context.pages))
+        provider = app._browser_provider
+        if isinstance(provider, MyBrowserProvider) and provider.case_owner is app:
+            mine += [p for p in provider.case_pages if p not in mine and not p.is_closed()]
+        return mine
     ctx_pages: object = getattr(context, "pages", None)
     if isinstance(ctx_pages, list):
         result: list[Page] = []
@@ -392,7 +733,13 @@ def opened_pages(item: pytest.Item) -> list[tuple[str, Page]]:
         app_pages = _app_open_pages(app)
         if app_pages:
             by_app[app._name] = app_pages
-    return [(app_name, page) for app_name in sorted(by_app) for page in by_app[app_name]]
+    pairs: list[tuple[str, Page]] = []
+    for app_name in sorted(by_app):
+        for page in by_app[app_name]:
+            # Apps sharing My browser's context can both reach one tab; list it once.
+            if all(page is not seen for _, seen in pairs):
+                pairs.append((app_name, page))
+    return pairs
 
 
 def _trace_target(
@@ -416,11 +763,14 @@ def _make_app_fixture(
     env_name: str,
     app_env: AppEnvironment,
     trace_mode: Literal["failed", "all"],
+    project_name: str,
+    flash_window: bool,
+    screenshots_on_failure: bool,
 ) -> object:
     def _app_fixture(
         self: object,
         request: pytest.FixtureRequest,
-        _sta_fw_browser_provider: BrowserProvider,
+        _sta_fw_browser_provider: AnyBrowserProvider,
     ) -> Iterator[App]:
         del self
         instance = app_cls(app_name, env_name, app_env, _sta_fw_browser_provider)
@@ -428,6 +778,16 @@ def _make_app_fixture(
         if isinstance(node, pytest.Item):
             active = node.stash.setdefault(_ACTIVE_APPS_KEY, [])
             active.append(instance)
+            instance._link = CaseLink(
+                item=node,
+                person_present=_sta_fw_browser_provider.visible,
+                project_name=project_name,
+                flash_window=flash_window,
+                screenshots_on_failure=screenshots_on_failure,
+            )
+            # Saved sign-ins belong to the Clean browser; the other modes hold their own sessions.
+            if _sta_fw_browser_provider.mode == "clean":
+                instance._saved_sign_ins = node.config.stash.get(SAVED_SIGN_INS_KEY, None)
         try:
             yield instance
         finally:
@@ -460,7 +820,9 @@ def _make_app_fixture(
 class _AppsPluginBase:
     @pytest.fixture(scope="session", name=_BROWSER_PROVIDER_FIXTURE)
     @classmethod
-    def _sta_fw_browser_provider(cls, request: pytest.FixtureRequest) -> Iterator[BrowserProvider]:
+    def _sta_fw_browser_provider(
+        cls, request: pytest.FixtureRequest
+    ) -> Iterator[AnyBrowserProvider]:
         provider = request.config.stash[BROWSER_PROVIDER_KEY]
         try:
             yield provider
@@ -483,14 +845,65 @@ class _AppsPluginBase:
         _record_used_apps(item, clear=True)
 
 
+def _looks_like_storage_state(state: object) -> bool:
+    if not isinstance(state, dict):
+        return False
+    cookies = state.get("cookies", [])
+    origins = state.get("origins", [])
+    return (
+        isinstance(cookies, list)
+        and isinstance(origins, list)
+        and all(isinstance(item, dict) for item in [*cookies, *origins])
+    )
+
+
+def _xdist_workers(config: pytest.Config) -> int:
+    """How many workers pytest-xdist starts. By the time plugins configure, xdist has turned
+    `-n` (capped by `--maxprocesses`) into `--tx` specs; it expands each `N*spec` with int(),
+    so `+2*popen` is two and `-1*popen` none, and starts nothing while `--dist` is `no`."""
+    specs: object = config.getoption("tx", default=None)
+    if config.getoption("dist", default="no") == "no" or not isinstance(specs, list):
+        return 0
+    count = 0
+    for spec in specs:
+        text = str(spec)
+        try:
+            count += max(int(text[: text.find("*")]), 0)
+        except ValueError:
+            count += 1
+    return count
+
+
 def configure_apps(config: pytest.Config, project: Project, env_name: str) -> None:
     raw_browser = config.getoption("--browser")
     browser_name = raw_browser if isinstance(raw_browser, str) else "chromium"
+    raw_mode = config.getoption("--browser-mode", default=None)
+    mode: BrowserMode = raw_mode if raw_mode in BROWSER_MODES else project.settings.browser_mode
+    config.stash[BROWSER_MODE_KEY] = mode
     headed = bool(config.getoption("--headed"))
-    try:
-        provider = BrowserProvider(browser_name, headed=headed)
-    except AppConfigError as exc:
-        raise pytest.UsageError(str(exc)) from None
+    if mode == "my_browser":
+        if browser_name != "chromium":
+            raise pytest.UsageError("My browser needs --browser chromium (Edge or Chrome)")
+        if _xdist_workers(config) > 1:
+            raise pytest.UsageError(f"{MY_BROWSER_ONE_AT_A_TIME}; use -n 1 or leave out -n")
+        provider: AnyBrowserProvider = MyBrowserProvider(
+            project.settings.my_browser,
+            project.settings.my_browser_profile,
+            f"Automation: {project.settings.name}",
+        )
+    else:
+        if headed and not can_show_browser():
+            headed = False
+            # pytest's terminal is not set up yet; the report header shows the note.
+            config.stash[BROWSER_NOTE_KEY] = NO_DISPLAY_NOTE
+        try:
+            provider = (
+                ProfileBrowserProvider(browser_name, headed=headed)
+                if mode == "sign_in_profile"
+                else BrowserProvider(browser_name, headed=headed)
+            )
+        except AppConfigError as exc:
+            raise pytest.UsageError(str(exc)) from None
 
     app_classes = load_app_classes(project)
 
@@ -503,6 +916,9 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
             env_name,
             env_config.apps[app_name],
             project.settings.traces,
+            project.settings.name,
+            project.settings.flash_browser_window,
+            project.settings.screenshots_on_failure,
         )
         for app_name, app_cls in app_classes.items()
     }
@@ -512,3 +928,45 @@ def configure_apps(config: pytest.Config, project: Project, env_name: str) -> No
     )
     plugin = plugin_cls()
     config.pluginmanager.register(plugin, name="sta_fw_apps")
+
+
+class _ProfileStateCleanup:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def pytest_unconfigure(self) -> None:
+        with contextlib.suppress(OSError):
+            self._path.unlink()
+
+
+def prepare_browser_mode(
+    config: pytest.Config, project: Project, env_name: str, root: Path, files_dir: Path
+) -> None:
+    """Sign-in profile: the run's first process copies the profile's sessions into the run's
+    files folder once; every worker's case contexts start from that copy."""
+    provider = config.stash.get(BROWSER_PROVIDER_KEY, None)
+    if not isinstance(provider, ProfileBrowserProvider):
+        return
+    provider.files_dir = files_dir
+    if getattr(config, "workerinput", None) is not None:
+        return
+    pw = sync_playwright().start()
+    try:
+        target = export_profile_state(
+            pw,
+            root,
+            app_ui_urls(project, env_name),
+            channel=profile_channel(),
+            files_dir=files_dir,
+        )
+    except BrowserModeError as exc:
+        raise pytest.UsageError(str(exc)) from None
+    except OSError as exc:
+        raise pytest.UsageError(
+            "The sign-in profile's sessions could not be copied for this run "
+            f"({type(exc).__name__})"
+        ) from None
+    finally:
+        with contextlib.suppress(PlaywrightError):
+            pw.stop()
+    config.pluginmanager.register(_ProfileStateCleanup(target), name="sta_fw_profile_state")

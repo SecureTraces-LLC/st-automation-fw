@@ -16,7 +16,7 @@ import httpx
 import pytest
 from nicegui import app as nicegui_app
 
-from sta_fw.config import AppEnvironment, EnvironmentConfig, Project, ProjectSettings
+from sta_fw.config import AppEnvironment, EnvironmentConfig, Project, ProjectSettings, SessionFolder
 from sta_fw.dashboard import run_store
 from sta_fw.dashboard.__main__ import parse_args
 from sta_fw.dashboard.app import (
@@ -42,12 +42,14 @@ from sta_fw.setup_checks import (
     _default_run_command,
     check_allure_tools,
     check_app_addresses,
+    check_browser_display,
     check_git,
     check_locked_packages,
     check_output_folder,
     check_playwright_browser,
     check_python_version,
     check_secrets,
+    check_session_folder,
     check_work_folder,
     run_checks,
     summarize_checks,
@@ -61,6 +63,7 @@ def _make_project(
     environments: dict[str, EnvironmentConfig] | None = None,
     allure_report: bool = True,
     default_environment: str | None = None,
+    session_folder: SessionFolder = "work",
 ) -> Project:
     if environments is None:
         envs: dict[str, EnvironmentConfig] = {
@@ -81,6 +84,7 @@ def _make_project(
         name="Demo Project",
         allure_report=allure_report,
         default_environment=default_environment,
+        session_folder=session_folder,
     )
     return Project(root=root, settings=settings, environments=envs, apps=apps)
 
@@ -837,7 +841,7 @@ def test_run_checks_preserves_fixed_order(tmp_path: Path) -> None:
             run_command=fake_run,
             chromium_launch=lambda: True,
             http_client=client,
-            environ={"SHOP_TOKEN": "present-value", "BUN_INSTALL": str(bun_home)},
+            environ={"SHOP_TOKEN": "present-value", "BUN_INSTALL": str(bun_home), "DISPLAY": ":0"},
             platform="linux",
             mounts="/dev/sda1 / ext4 rw 0 0\n",
         )
@@ -1220,3 +1224,202 @@ def test_a_run_that_does_not_end_in_time_is_left_for_the_next_start(
         " the next start closes it as interrupted"
         for i in (1, 2)
     ]
+
+
+def test_check_browser_display_warns_on_linux_without_a_display() -> None:
+    [result] = check_browser_display(environ={"HOME": "/home/x"}, platform="linux")
+
+    assert result.name == "Visible browser"
+    assert result.status == "warning"
+    assert "DISPLAY or WAYLAND_DISPLAY" in result.detail
+    assert result.fix
+
+
+@pytest.mark.parametrize(
+    ("platform", "environ"),
+    [
+        ("linux", {"DISPLAY": ":0"}),
+        ("linux", {"WAYLAND_DISPLAY": "wayland-0"}),
+        ("win32", {}),
+        ("darwin", {}),
+    ],
+    ids=["x11", "wayland", "windows", "macos"],
+)
+def test_check_browser_display_is_silent_when_a_window_can_show(
+    platform: str, environ: dict[str, str]
+) -> None:
+    assert check_browser_display(environ=environ, platform=platform) == []
+
+
+@pytest.mark.parametrize(
+    "var_name",
+    ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"],
+    ids=["OneDrive", "OneDriveCommercial", "OneDriveConsumer"],
+)
+def test_check_session_folder_warns_when_project_is_in_onedrive(var_name: str) -> None:
+    project = _make_project(Path(r"C:\Work\OneDrive\project"), session_folder="project")
+
+    [result] = check_session_folder(
+        project,
+        environ={var_name: r"c:\work\onedrive"},
+        platform="win32",
+        drive_type=lambda _root: 3,
+    )
+
+    assert result == CheckResult(
+        name="Session folder",
+        status="warning",
+        detail=(
+            "Sign-in sessions are kept in the project folder, which is in OneDrive, "
+            "so they are copied there with it."
+        ),
+        fix="Set session_folder: work in automation.yaml to keep them on this computer only.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("project_root", "platform", "mounts", "drive_type", "resolve_path"),
+    [
+        (Path(r"\\fileserver\share\project"), "win32", None, lambda _root: 3, None),
+        (Path(r"Z:\project"), "win32", None, lambda _root: 4, None),
+        (
+            Path(r"C:\Work\project_link"),
+            "win32",
+            None,
+            lambda _root: 3,
+            lambda _path: Path(r"\\fileserver\share\project"),
+        ),
+        (
+            Path("/mnt/cifs/project"),
+            "linux",
+            "/dev/sda1 / ext4 rw 0 0\n//srv/share /mnt/cifs cifs rw 0 0\n",
+            None,
+            None,
+        ),
+    ],
+    ids=["windows-unc", "windows-mapped-drive", "windows-junction-to-unc", "linux-cifs"],
+)
+def test_check_session_folder_warns_when_project_is_on_network_share(
+    project_root: Path,
+    platform: str,
+    mounts: str | None,
+    drive_type: Callable[[str], int | None] | None,
+    resolve_path: Callable[[Path], Path] | None,
+) -> None:
+    project = _make_project(project_root, session_folder="project")
+
+    [result] = check_session_folder(
+        project,
+        environ={},
+        platform=platform,
+        mounts=mounts,
+        drive_type=drive_type,
+        resolve_path=resolve_path,
+    )
+
+    assert result == CheckResult(
+        name="Session folder",
+        status="warning",
+        detail=(
+            "Sign-in sessions are kept in the project folder, which is on a network share, "
+            "so they are copied there with it."
+        ),
+        fix="Set session_folder: work in automation.yaml to keep them on this computer only.",
+    )
+
+
+def test_check_session_folder_is_silent_for_local_project(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    linux_project = _make_project(repo, session_folder="project")
+    assert (
+        check_session_folder(
+            linux_project,
+            environ={"OneDrive": str(tmp_path / "OneDrive")},
+            platform="linux",
+            mounts="/dev/sda1 / ext4 rw 0 0\n",
+        )
+        == []
+    )
+
+    windows_project = _make_project(Path(r"C:\Repos\demo"), session_folder="project")
+    assert (
+        check_session_folder(
+            windows_project,
+            environ={"OneDrive": r"C:\Work\OneDrive"},
+            platform="win32",
+            drive_type=lambda _root: 3,
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("project_root", "environ", "platform", "mounts", "drive_type"),
+    [
+        (Path(r"C:\Work\OneDrive\project"), {"OneDrive": r"C:\Work\OneDrive"}, "win32", None, None),
+        (Path(r"\\fileserver\share\project"), {}, "win32", None, lambda _root: 3),
+        (
+            Path("/mnt/cifs/project"),
+            {},
+            "linux",
+            "/dev/sda1 / ext4 rw 0 0\n//srv/share /mnt/cifs cifs rw 0 0\n",
+            None,
+        ),
+    ],
+    ids=["onedrive", "windows-unc", "linux-cifs"],
+)
+def test_check_session_folder_is_silent_when_sessions_live_in_work_folder(
+    project_root: Path,
+    environ: dict[str, str],
+    platform: str,
+    mounts: str | None,
+    drive_type: Callable[[str], int | None] | None,
+) -> None:
+    project = _make_project(project_root, session_folder="work")
+
+    assert (
+        check_session_folder(
+            project,
+            environ=environ,
+            platform=platform,
+            mounts=mounts,
+            drive_type=drive_type,
+        )
+        == []
+    )
+
+
+def test_run_checks_includes_session_folder_warning(tmp_path: Path) -> None:
+    onedrive = tmp_path / "OneDrive"
+    repo = onedrive / "repo"
+    out_root = tmp_path / "out"
+    work = tmp_path / "work"
+    repo.mkdir(parents=True)
+    out_root.mkdir()
+    work.mkdir()
+
+    project = _make_project(repo, allure_report=False, session_folder="project")
+    folders = Folders(output_root=out_root, output=out_root / "demo", work=work)
+
+    def http_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_UnreadableBodyStream(), request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(http_handler)) as client:
+        results = run_checks(
+            project,
+            folders,
+            python_version=(3, 15, 3),
+            which=lambda name: f"/usr/bin/{name}",
+            run_command=lambda _args, _cwd: CommandOutput(returncode=0, stdout="git version 2.48"),
+            chromium_launch=lambda: True,
+            http_client=client,
+            environ={"SHOP_TOKEN": "present-value", "DISPLAY": ":0", "OneDrive": str(onedrive)},
+            platform="linux",
+            mounts="/dev/sda1 / ext4 rw 0 0\n",
+        )
+
+    session_results = [r for r in results if r.name == "Session folder"]
+    assert len(session_results) == 1
+    assert session_results[0].status == "warning"
+    assert "in OneDrive" in session_results[0].detail

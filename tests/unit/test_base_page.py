@@ -5,7 +5,7 @@ from typing import cast
 
 from playwright.sync_api import Browser, Page
 
-from sta_fw.apps import App
+from sta_fw.apps import App, BrowserProvider
 from sta_fw.base_page import BasePage
 from sta_fw.config import AppEnvironment
 
@@ -39,6 +39,10 @@ class _FakeContext:
         self.closed = False
         self.tracing = _FakeTracing()
 
+    def add_init_script(self, script: str) -> None:
+
+        del script
+
     def set_default_timeout(self, timeout: int) -> None:
         self.timeout = timeout
 
@@ -61,12 +65,13 @@ class _FakeBrowser:
         return self.context
 
 
-class _FakeProvider:
+class _FakeProvider(BrowserProvider):
     def __init__(self, browser: _FakeBrowser) -> None:
-        self._browser = browser
+        super().__init__()
+        self._fake = browser
 
     def get_browser(self) -> Browser:
-        return cast(Browser, self._browser)
+        return cast(Browser, self._fake)
 
 
 class _OrdersPage(BasePage):
@@ -102,7 +107,7 @@ def test_accepts_app_and_opens_its_page() -> None:
     orders = _OrdersPage(app).open()
 
     assert orders.page is cast(Page, fake_page)
-    assert fake_page.visited == ["/orders"]
+    assert fake_page.visited == ["http://127.0.0.1:8000/orders"]
     assert fake_browser.base_url == "http://127.0.0.1:8000"
     assert fake_browser.context is not None
     assert fake_browser.context.timeout == 4_000

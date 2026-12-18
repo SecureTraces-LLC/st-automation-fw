@@ -21,7 +21,6 @@ from sta_fw.database import (
     database_owner,
     database_path,
     ensure_database,
-    load_migrations,
 )
 from sta_fw.folders import resolve_folders
 from sta_fw.markers import CatalogueEntry
@@ -1087,7 +1086,7 @@ def test_refused_run_id_never_upgrades_the_database(
         'import pytest\n\n@pytest.mark.case_id("ORD-1")\ndef test_plain():\n    assert True\n',
     )
     db_path = database_path(work)
-    ensure_database(db_path, migrations=load_migrations()[:4])
+    ensure_database(db_path)
     finished_id = "20261216T101500Z_HOST_done01"
     conn = connect_database(db_path)
     try:
@@ -1106,7 +1105,7 @@ def test_refused_run_id_never_upgrades_the_database(
         refused = pytester.runpytest("--run-id", run_id)
         assert refused.ret == pytest.ExitCode.USAGE_ERROR
         assert run_id in refused.stderr.str()
-        assert _user_version(db_path) == 4
+        assert _user_version(db_path) == 1
 
 
 def test_record_refuses_a_database_owned_by_another_project_name(
@@ -1136,7 +1135,7 @@ def test_record_refuses_a_database_owned_by_another_project_name(
     assert database_owner(db_path) == "demo"
 
 
-def test_record_claims_a_database_from_before_project_names(
+def test_record_claims_a_database_without_an_owner(
     pytester: pytest.Pytester,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1148,7 +1147,7 @@ def test_record_claims_a_database_from_before_project_names(
         'import pytest\n\n@pytest.mark.case_id("ORD-1")\ndef test_plain():\n    assert True\n',
     )
     db_path = database_path(work)
-    ensure_database(db_path, migrations=load_migrations()[:4])
+    ensure_database(db_path)
 
     first = pytester.runpytest("--record")
     second = pytester.runpytest("--record")
@@ -1156,7 +1155,7 @@ def test_record_claims_a_database_from_before_project_names(
     assert first.ret == pytest.ExitCode.OK, first.stdout.str() + first.stderr.str()
     assert second.ret == pytest.ExitCode.OK, second.stdout.str() + second.stderr.str()
     assert database_owner(db_path) == "Demo"
-    assert _user_version(db_path) == 6
+    assert _user_version(db_path) == 1
 
 
 def test_run_locks_are_released_when_another_plugins_unconfigure_fails(

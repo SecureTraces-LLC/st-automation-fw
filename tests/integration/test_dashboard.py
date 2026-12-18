@@ -34,6 +34,7 @@ _DASHBOARD_TEST_BOOTSTRAP = """
 import runpy, sys
 from sta_fw.dashboard import app as dashboard
 from sta_fw.dashboard import setup_page
+from sta_fw.dashboard import sign_in_browser
 from sta_fw.dashboard.__main__ import main
 
 def refuse(fix, project_root, emit):
@@ -42,8 +43,13 @@ def refuse(fix, project_root, emit):
 
 script = sys.argv.pop(1)
 file_opener_script = sys.argv.pop(1)
+sign_in_browser_script = sys.argv.pop(1)
 if file_opener_script:
     dashboard.open_artifact_file = runpy.run_path(file_opener_script)["open_file"]
+if sign_in_browser_script:
+    sign_in_browser.SIGN_IN_BROWSER = sign_in_browser.SignInBrowserHolder(
+        starter=runpy.run_path(sign_in_browser_script)["start"]
+    )
 setup_page.run_install_fix = refuse
 if script:
     setup_page.run_install_fix = runpy.run_path(script)['install']
@@ -113,6 +119,7 @@ def _running_dashboard(
     extra_env: Mapping[str, str] | None = None,
     installer_script: Path | None = None,
     file_opener_script: Path | None = None,
+    sign_in_browser_script: Path | None = None,
 ) -> Iterator[int]:
     with _dashboard_process(
         project_root,
@@ -122,6 +129,7 @@ def _running_dashboard(
         extra_env=extra_env,
         installer_script=installer_script,
         file_opener_script=file_opener_script,
+        sign_in_browser_script=sign_in_browser_script,
     ) as (_proc, port):
         yield port
 
@@ -136,6 +144,7 @@ def _dashboard_process(
     extra_env: Mapping[str, str] | None = None,
     installer_script: Path | None = None,
     file_opener_script: Path | None = None,
+    sign_in_browser_script: Path | None = None,
 ) -> Iterator[tuple[subprocess.Popen[bytes], int]]:
     """The dashboard's process and port; a test may close it itself."""
     port = _free_port()
@@ -152,6 +161,7 @@ def _dashboard_process(
                 _DASHBOARD_TEST_BOOTSTRAP,
                 str(installer_script) if installer_script is not None else "",
                 str(file_opener_script) if file_opener_script is not None else "",
+                str(sign_in_browser_script) if sign_in_browser_script is not None else "",
                 "--project",
                 str(project_root),
                 "--port",

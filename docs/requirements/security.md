@@ -14,7 +14,9 @@ that tag.
 - Keep secret values out of git. Set passwords, tokens and API keys through a vault, a protected CI variable,
   the shell that starts the run or the project's git-ignored `.env`.
 - Secret names match `^[A-Z][A-Z0-9_]*$`. Reserved names include `PYTHONPATH`, `LD_PRELOAD`, names beginning
-  with `STA_FW_` and names on the [catalogue child's allowlist](framework.md#catalogue-in-a-child-process).
+  with `STA_FW_`, names on the [catalogue child's allowlist](framework.md#catalogue-in-a-child-process), and the
+  desktop session and browser location variables the notification and sign-in browser children get, so a
+  secret never reaches them under one of those names.
 - A run resolves secrets only for the selected environment's `secrets:` names. It uses a nonempty process
   value first. If that value is unset or empty, it uses a nonempty value from `.env`. It leaves `${...}` literal
   in `.env` so one value cannot pull in another secret.
@@ -43,6 +45,15 @@ that tag.
   environments and keeps names shared with the selected environment. For example, `qa` drops names declared
   by `prod` alone. On Windows, name matching ignores case. The framework also drops `PYTEST_ADDOPTS` and
   `PYTEST_PLUGINS` so shell settings cannot change what runs.
+
+- The desktop notification for a [case that waits for a person](framework.md#sign-ins-that-need-a-person) gets
+  the catalogue child's allowlist plus the desktop session variables (`DISPLAY`, `WAYLAND_DISPLAY`,
+  `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`), never a secret. Its
+  title and text reach PowerShell and `osascript` through two environment variables, so no case or blocker text
+  becomes part of a command.
+- The sign-in browser child gets the same, plus the folder variables Playwright needs to find an installed
+  browser (`PROGRAMFILES`, `PROGRAMFILES(X86)`, `PROGRAMW6432`, `HOMEDRIVE`, `PLAYWRIGHT_BROWSERS_PATH`,
+  `XDG_CONFIG_HOME`), never a secret.
 
 Stop signals the run's process tree, including browsers. The process handler reports whether all tracked
 processes ended after a bounded wait. Another termination call can retry survivors.
@@ -199,6 +210,75 @@ The framework discards the other traces. It never publishes traces or puts them 
 Text masking cannot remove sensitive data from screenshot pixels. Tag cases with sensitive screens
 `no_screenshots` unless the project sets `screenshots_on_failure: false`. Both settings leave trace retention intact.
 
+## Saved sign-ins
+
+A [saved sign-in](framework.md#saved-sign-ins) is an app's Playwright storage state: its cookies, local storage
+and IndexedDB, which hold live session tokens. Anyone with the file is signed in as the test user until the
+session ends, so it is a secret.
+
+| Rule | Why |
+|---|---|
+| Stored only in `sign-ins/<environment>/<app>-<address hash>.json` in the [session folder](framework.md#session-folder): the work folder by default | The work folder is local and outside git and synced folders; the output folder is shared |
+| Created readable by the current user only (mode `0600` on POSIX; the session folder's ACL on Windows, which is the user's own for the work folder) | Other accounts on the machine cannot copy the session |
+| Written atomically, never through a link or reparse point anywhere below the session folder; read only from a regular file with one name, of at most 20 MB, checked again after it is opened | A planted link or second hard link cannot redirect the write or the read, or put one environment's sign-in in another's place |
+| Deleted after a failed check only while it still holds what the case read | A sign-in another worker saved meanwhile stays |
+| Never published, put in a report or the history database, or backed up | Only this machine's runs can use it |
+| Deleted when it stops working | A dead session is not kept around |
+
+Delete `sign-ins/` in the session folder to sign every app out, for example after the test user's password
+changes. With `session_folder: project`, the sessions sit in the project's git-ignored `.sessions/` folder:
+copying, zipping or syncing the project folder copies them too, and Setup warns when that folder is in OneDrive
+or on a network share. The framework writes `.sessions/.gitignore` (`*`) before anything else, so `git add -A`
+never picks them up.
+Trace files can hold the same cookies; see [Traces and screenshots](#traces-and-screenshots).
+
+## Sign-in profile
+
+The [sign-in profile](framework.md#sign-in-profile) is a browser user-data folder holding the sessions of every
+app a person signed into, so it is a secret like a saved sign-in, and more: it can also hold saved passwords and
+autofill data if the person lets the browser keep them.
+
+- It lives in the session folder, never the output folder, and is never published, reported or backed up.
+- `sta-fw-cookies.json` inside the profile folder holds the open sign-in browser's cookies, including session
+  cookies the browser itself drops on close. It is written atomically, never through a link leading out of the
+  session folder, readable by the current user only on POSIX, and deleted with the profile folder.
+- A run copies its storage state into the run's local files folder (mode `0600` on POSIX, never through a link
+  leading out of that folder) and deletes the copy when the run ends, also after a Stop. Only a run whose
+  starting process is itself killed can leave the copy behind in that run's folder.
+- Delete `browser-profile/` in the session folder to sign every app out of it.
+
+## My browser
+
+[My browser](framework.md#my-browser) runs cases in the person's own browser profile, with all their sessions.
+
+- It connects only through the Playwright Extension, which the person installs in that profile and approves for
+  each connection. The browser's remote-debugging port is not used: while it is open, any program on the
+  computer can drive the browser, with all of the person's sessions, without asking.
+- The run controls only the tabs it opens, in its own tab group, and any tab the person picks when approving
+  the connection. It closes only the tabs its cases opened.
+- It never starts the browser. A browser started by the run would be one of the run's processes, and the run's
+  end would end it with all of the person's tabs.
+- The trace records every tab attached to the run, including a tab the person picked on the connect page even
+  when the case never uses it, with cookies and tokens of the person's own sessions. Traces stay in the local
+  work folder like all traces; use `traces: all` only when needed.
+- A failed step's screenshot shows the case's tab, which can show the person's own account. Like every failure
+  screenshot it is published with the run unless the case is tagged `no_screenshots` or the project sets
+  `screenshots_on_failure: false`. Review run warns about traces and screenshots when My browser is chosen.
+- Nothing from the person's context is saved: no saved sign-in, no storage state file.
+
+## Cases that wait for a person
+
+- The framework never solves a captcha, a browser check, a code or a passkey prompt in code. A person finishes it
+  in the visible browser. Codes never pass through the dashboard.
+- The waiting files (`waiting/<key>.json`, `.png` and `.answer`) stay in the run's local files folder and are
+  removed when the wait ends, and by the run's end after a Stop. The screenshot can show a sign-in page, so it is
+  never published, and it is not taken for a case tagged `no_screenshots` or when the project sets
+  `screenshots_on_failure: false`. The dashboard shows it only to its own loopback origin, behind the
+  [request guard](#dashboard-requests).
+- Continue and Fail write only `continue` or `fail` to a file whose name the dashboard builds from a validated
+  16-hex-digit key. Each wait has a random key of its own, so an answer meant for an earlier wait of the same
+  case finds nothing to answer, and the first answer counts. The case reads nothing else from that file.
+
 ## Published runs and History
 
 - Published `run.json` and `report.html` include case and step titles, masked errors, the machine name and the
@@ -230,5 +310,7 @@ Text masking cannot remove sensitive data from screenshot pixels. Tag cases with
   access could corrupt data or bypass those rules.
 - Keeping credentials out of app URLs keeps them out of logs and the dashboard. Keeping the live database on
   local storage protects SQLite's write-ahead log from sync conflicts.
+- A remote-debugging port has no authentication, so My browser uses the extension, which asks the person to
+  approve each connection.
 - NiceGUI's Socket.IO server accepts arbitrary origins by default. The request guard protects both HTTP and the
   live connection so other sites cannot start or stop runs.

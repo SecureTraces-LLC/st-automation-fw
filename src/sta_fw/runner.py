@@ -18,6 +18,13 @@ from typing import Protocol
 from sta_fw import __version__
 from sta_fw.apps import SUPPORTED_BROWSERS
 from sta_fw.backup import ensure_project_database, save_run_backup
+from sta_fw.browser_modes import (
+    BROWSER_MODES,
+    PROFILE_STATE_FILENAME,
+    mode_parallel_limit,
+    mode_shows_browser,
+    runs_one_shown_case,
+)
 from sta_fw.catalogue import (
     CatalogueError,
     OutputTail,
@@ -27,6 +34,7 @@ from sta_fw.catalogue import (
 )
 from sta_fw.config import (
     READ_ONLY_TAG,
+    BrowserMode,
     ConfigError,
     Project,
     ProjectSettings,
@@ -34,8 +42,10 @@ from sta_fw.config import (
     production_refusals,
 )
 from sta_fw.database import HISTORY_ERROR, DatabaseError, database_path
-from sta_fw.files import PathOutsideBaseError
+from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
+from sta_fw.files import PathOutsideBaseError, unlinked_file
 from sta_fw.folders import Folders, folder_problems, resolve_folders, work_folder_message
+from sta_fw.handover import clear_waiting
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import (
     Masker,
@@ -86,6 +96,10 @@ class RunRequest:
     parallel_limit: int | None = None
     browser: str = "chromium"
     suite: Suite | None = None
+    # None follows the project's show_browser setting.
+    show_browser: bool | None = None
+    # None follows the suite's browser_mode, else the project's.
+    browser_mode: BrowserMode | None = None
 
 
 class RunStartError(Exception):
@@ -196,6 +210,14 @@ def caller_environment(
     return {key.upper(): value for key, value in environ.items()}
 
 
+def effective_browser_mode(request: RunRequest, project: Project) -> BrowserMode:
+    if request.browser_mode is not None:
+        return request.browser_mode
+    if request.suite is not None and request.suite.browser_mode is not None:
+        return request.suite.browser_mode
+    return project.settings.browser_mode
+
+
 def pytest_command(
     python: str | Path,
     *,
@@ -205,8 +227,11 @@ def pytest_command(
     browser: str,
     parallel_limit: int,
     boundary: Sequence[str],
+    show_browser: bool = False,
+    browser_mode: BrowserMode = "clean",
 ) -> list[str]:
     """The run's pytest command; `boundary` comes from `project_boundary_args`."""
+    headed = mode_shows_browser(browser_mode, show_browser)
     cmd = [
         str(python),
         "-m",
@@ -218,13 +243,16 @@ def pytest_command(
         f"--selection={selection_file}",
         "--browser",
         browser,
+        "--browser-mode",
+        browser_mode,
+        *(["--headed"] if headed else []),
         "-p",
         "no:cacheprovider",
         *boundary,
         # Also at a limit of 1: a case that ends its worker (the time limit's last resort) then
         # costs that worker only, and xdist's replacement carries on with the run.
         "-n",
-        str(parallel_limit),
+        str(mode_parallel_limit(browser_mode, parallel_limit)),
         "--dist",
         "loadgroup",
     ]
@@ -254,11 +282,28 @@ def parallel_limit_bounds() -> tuple[int, int]:
 def _checked_parallel_limit(request: RunRequest, project: Project) -> int:
     limit = request.parallel_limit
     if limit is None:
-        return project.settings.parallel_limit
-    low, high = parallel_limit_bounds()
-    if isinstance(limit, bool) or not isinstance(limit, int) or not low <= limit <= high:
-        raise RunStartError(f"Parallel limit must be between {low} and {high}")
-    return limit
+        limit = project.settings.parallel_limit
+    else:
+        low, high = parallel_limit_bounds()
+        if isinstance(limit, bool) or not isinstance(limit, int) or not low <= limit <= high:
+            raise RunStartError(f"Parallel limit must be between {low} and {high}")
+    return mode_parallel_limit(effective_browser_mode(request, project), limit)
+
+
+def shown_browser(
+    request: RunRequest,
+    project: Project,
+    environ: Mapping[str, str] = os.environ,
+    *,
+    platform: str = sys.platform,
+) -> tuple[bool, str | None]:
+    """Whether the run shows its browser, and why not when it was asked to but cannot."""
+    if runs_one_shown_case(effective_browser_mode(request, project)):
+        return True, None
+    wanted = project.settings.show_browser if request.show_browser is None else request.show_browser
+    if wanted and not can_show_browser(environ, platform=platform):
+        return False, NO_DISPLAY_NOTE
+    return wanted, None
 
 
 def _os_detail(exc: OSError) -> str:
@@ -353,6 +398,8 @@ class RunningRun:
     ) -> None:
         self.run_id = run_id
         self.backup_note: str | None = None
+        # Set by the starter when the run differs from what was asked, e.g. a hidden browser.
+        self.start_note: str | None = None
         self._tree = tree
         self._recorder = recorder
         self._masker = masker
@@ -398,6 +445,10 @@ class RunningRun:
 
     def progress(self) -> RunSnapshot | None:
         return read_run_snapshot(self._recorder.db_path, self.run_id)
+
+    @property
+    def files_dir(self) -> Path:
+        return self._recorder.files_dir
 
     def output_tail(self) -> str:
         # Checked before reading, so output that arrives in between is never taken as complete.
@@ -458,6 +509,12 @@ class RunningRun:
             # On Windows the second call retries the same job.
             if stopped and not (leftovers_ended and (tree_ended or sys.platform == "win32")):
                 self.end_note = "Some processes of this run could not be stopped"
+        # A Stop ends pytest before its own cleanup: the copy of the sign-in profile's sessions
+        # must not stay in the run folder.
+        with contextlib.suppress(OSError):
+            unlinked_file(self.files_dir, Path(PROFILE_STATE_FILENAME)).unlink(missing_ok=True)
+        # Nor the screenshot of a sign-in page a case was waiting on.
+        clear_waiting(self.files_dir)
         self._reader.join(_READER_JOIN_TIMEOUT_S)
         if not self._reader.is_alive():
             # A process that outlived pytest may still hold the pipe; closing it under the
@@ -531,6 +588,13 @@ def start_run(
         )
     if not request.selection and request.suite is None:
         raise RunStartError("No cases selected to run")
+    if request.browser_mode is not None and request.browser_mode not in BROWSER_MODES:
+        supported = ", ".join(BROWSER_MODES)
+        raise RunStartError(
+            catalogue_masker.mask_whole(
+                f"Unknown browser mode {request.browser_mode!r}; choose from: {supported}"
+            )
+        )
     limit = _checked_parallel_limit(request, project)
     if request.browser not in SUPPORTED_BROWSERS:
         supported = ", ".join(SUPPORTED_BROWSERS)
@@ -658,6 +722,8 @@ def _start_claimed(
             f"The run's pytest settings cannot be written{_os_detail(exc)}"
         ) from None
     git_commit, git_dirty = read_git_revision(project.root)
+    mode = effective_browser_mode(request, project)
+    visible, visible_note = shown_browser(request, project, environ)
     created = False
     try:
         recorder.create_run(
@@ -672,6 +738,8 @@ def _start_claimed(
                 git_dirty=git_dirty,
                 browser=request.browser,
                 framework_version=__version__,
+                browser_visible=visible,
+                browser_mode=mode,
             )
         )
         created = True
@@ -694,6 +762,8 @@ def _start_claimed(
         browser=request.browser,
         parallel_limit=limit,
         boundary=boundary,
+        show_browser=visible,
+        browser_mode=mode,
     )
     try:
         work_lock.hand_off()
@@ -722,6 +792,7 @@ def _start_claimed(
             environ=environ,
             on_finished=on_finished,
         )
+        run.start_note = visible_note
         run._begin()
     except BaseException:
         with contextlib.suppress(OSError):

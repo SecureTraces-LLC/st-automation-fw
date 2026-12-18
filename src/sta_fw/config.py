@@ -23,6 +23,10 @@ from pydantic import (
     model_validator,
 )
 
+type BrowserMode = Literal["clean", "sign_in_profile", "my_browser"]
+type SessionFolder = Literal["work", "project"]
+type MyBrowserChannel = Literal["msedge", "chrome"]
+
 _PLAIN_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _MAX_PLAIN_NAME_LEN = 40
 _MAX_PROJECT_NAME_LEN = 60
@@ -51,7 +55,36 @@ CHILD_ENV_ALLOWLIST: tuple[str, ...] = (
     "XDG_DATA_HOME",
 )
 
-_RESERVED_SECRET_NAMES = frozenset({"PYTHONPATH", "LD_PRELOAD", *CHILD_ENV_ALLOWLIST})
+# What a desktop program needs to reach the session's display and message bus.
+DESKTOP_SESSION_VARS = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+)
+
+# Where Playwright looks for Edge, Chrome and its own browsers; folder names only.
+BROWSER_LOCATION_VARS = (
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "HOMEDRIVE",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "XDG_CONFIG_HOME",
+)
+
+# Passed to child processes as they are, so a secret must never take one of these names.
+_RESERVED_SECRET_NAMES = frozenset(
+    {
+        "PYTHONPATH",
+        "LD_PRELOAD",
+        *CHILD_ENV_ALLOWLIST,
+        *DESKTOP_SESSION_VARS,
+        *BROWSER_LOCATION_VARS,
+    }
+)
 
 FRAMEWORK_MARKERS: frozenset[str] = frozenset({"case_id", "ref", "serial", "timeout"})
 
@@ -252,6 +285,10 @@ def _default_references() -> dict[str, str]:
     return dict(DEFAULT_REFERENCES)
 
 
+# A profile folder name inside the browser's user data folder, as Edge and Chrome name them.
+_BROWSER_PROFILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
+
+
 class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -268,11 +305,27 @@ class ProjectSettings(BaseModel):
     screenshots_on_failure: StrictBool = True
     allure_report: StrictBool = True
     traces: Literal["failed", "all"] = "failed"
+    show_browser: StrictBool = True
+    flash_browser_window: StrictBool = True
+    browser_mode: BrowserMode = "clean"
+    session_folder: SessionFolder = "work"
+    my_browser: MyBrowserChannel = "msedge"
+    my_browser_profile: str = "Default"
 
     @field_validator("name", mode="before")
     @classmethod
     def _validate_name(cls, value: object) -> str:
         return validate_single_line_text(value, label="project name", max_len=_MAX_PROJECT_NAME_LEN)
+
+    @field_validator("my_browser_profile", mode="before")
+    @classmethod
+    def _validate_my_browser_profile(cls, value: object) -> str:
+        if not isinstance(value, str) or not _BROWSER_PROFILE_RE.fullmatch(value):
+            raise ValueError(
+                "my_browser_profile must be a browser profile folder name such as Default or "
+                "Profile 1"
+            )
+        return value
 
     @field_validator("default_environment", mode="before")
     @classmethod

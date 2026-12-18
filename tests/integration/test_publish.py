@@ -40,8 +40,6 @@ from sta_fw.database import (
     connect_readonly,
     database_path,
     ensure_database,
-    load_migrations,
-    read_user_version,
 )
 from sta_fw.files import copy_file_synced
 from sta_fw.folders import Folders
@@ -683,23 +681,6 @@ def test_report_and_snapshot_only_contain_masked_text(recorded: History) -> None
 
 def _allure_enabled(history: History) -> History:
     return replace(history, project=load_project(history.project.root))
-
-
-def test_direct_publish_upgrades_populated_schema_two(history: History) -> None:
-    own = replace(history.own, work=history.own.work.with_name("schema-two"))
-    old_schema = replace(history, own=own)
-    db_path = database_path(own.work)
-    ensure_database(db_path, migrations=load_migrations()[:2])
-    _record(old_schema, [])
-    with closing(connect_readonly(db_path)) as conn:
-        assert read_user_version(conn) == 2
-
-    old_schema.publish_run()
-
-    with closing(connect_readonly(db_path)) as conn:
-        assert read_user_version(conn) == 6
-    assert _rows(own, "runs")[0]["allure_report_reason"] is None
-    assert (old_schema.remote / "report.html").is_file()
 
 
 def _fake_allure_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str = "ok") -> Path:

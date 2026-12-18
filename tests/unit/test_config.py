@@ -91,6 +91,11 @@ def test_loads_valid_project_and_applies_defaults(tmp_path: Path) -> None:
     assert s.screenshots_on_failure is True
     assert s.allure_report is True
     assert s.traces == "failed"
+    assert s.show_browser is True
+    assert s.browser_mode == "clean"
+    assert s.session_folder == "work"
+    assert s.my_browser == "msedge"
+    assert s.my_browser_profile == "Default"
 
     qa = project.environments["qa"]
     assert qa.production is False
@@ -120,6 +125,7 @@ def test_configured_default_environment_and_reserved_tags(tmp_path: Path) -> Non
             "screenshots_on_failure: false\n"
             "allure_report: false\n"
             "traces: all\n"
+            "show_browser: false\n"
             "tags:\n"
             "  smoke: Quick checks\n"
             "references:\n"
@@ -138,6 +144,7 @@ def test_configured_default_environment_and_reserved_tags(tmp_path: Path) -> Non
     assert project.settings.screenshots_on_failure is False
     assert project.settings.allure_report is False
     assert project.settings.traces == "all"
+    assert project.settings.show_browser is False
     assert project.settings.tags["smoke"] == "Quick checks"
     for reserved in RESERVED_TAGS:
         assert reserved in project.settings.tags
@@ -292,6 +299,8 @@ def test_bad_urls_refused_without_leaking_value(tmp_path: Path, bad_url: str) ->
         "[LD_PRELOAD]",
         "[LC_ALL]",
         "[TEMP]",
+        "[XDG_CURRENT_DESKTOP]",
+        "[PLAYWRIGHT_BROWSERS_PATH]",
         "[STA_FW_X]",
         "[SHOP_USER, SHOP_USER]",
     ],
@@ -303,6 +312,8 @@ def test_bad_urls_refused_without_leaking_value(tmp_path: Path, bad_url: str) ->
         "reserved-ld-preload",
         "reserved-lc-all",
         "reserved-temp",
+        "reserved-desktop-session",
+        "reserved-browser-location",
         "reserved-sta-fw-prefix",
         "duplicate",
     ],
@@ -338,6 +349,7 @@ def test_invalid_secret_names_refused(tmp_path: Path, secrets_yaml: str) -> None
         ("eventually_within: 60", "eventually_within"),
         ("screenshots_on_failure: 'yes'", "screenshots_on_failure"),
         ("allure_report: 1", "allure_report"),
+        ("show_browser: 'no'", "show_browser"),
         ("tags:\n  Smoke: Bad uppercase", "tags"),
         ("tags:\n  p-1: Bad hyphen", "tags"),
         (f"tags:\n  {'a' * 41}: Too long", "tags"),
@@ -357,6 +369,7 @@ def test_invalid_secret_names_refused(tmp_path: Path, secrets_yaml: str) -> None
         "eventually-within-no-unit",
         "screenshots-not-bool",
         "allure-not-bool",
+        "show-browser-not-bool",
         "tag-uppercase",
         "tag-hyphen",
         "tag-too-long",
@@ -983,3 +996,62 @@ def test_production_refusals_lists_cases_not_tagged_read_only_once(
     cases = [("A-1", True), ("A-2", False), ("A-2", False), ("A-3", False)]
 
     assert production_refusals(environment, cases) == expected
+
+
+def _browser_settings_project(root: Path, settings_yaml: str) -> Path:
+    return _write_project(
+        root,
+        apps=("shop",),
+        automation_yaml=f"name: Demo\n{settings_yaml}\n",
+        environments={"qa": "apps:\n  shop:\n    ui_url: https://qa.shop.example.com\n"},
+    )
+
+
+@pytest.mark.parametrize("profile", ["Default", "Profile 1", "a" * 64])
+def test_my_browser_profile_accepts_browser_profile_folder_names(
+    tmp_path: Path, profile: str
+) -> None:
+    _browser_settings_project(
+        tmp_path,
+        f"browser_mode: my_browser\nmy_browser: chrome\nmy_browser_profile: '{profile}'",
+    )
+
+    settings = load_project(tmp_path).settings
+
+    assert settings.browser_mode == "my_browser"
+    assert settings.my_browser == "chrome"
+    assert settings.my_browser_profile == profile
+
+
+@pytest.mark.parametrize(
+    "field_yaml",
+    [
+        "my_browser_profile: '../x'",
+        "my_browser_profile: 'a/b'",
+        "my_browser_profile: ''",
+        f"my_browser_profile: '{'a' * 65}'",
+        "my_browser_profile: 1",
+        "browser_mode: incognito",
+        "session_folder: home",
+        "my_browser: firefox",
+    ],
+    ids=[
+        "profile-parent-folder",
+        "profile-slash",
+        "profile-empty",
+        "profile-65-chars",
+        "profile-number",
+        "browser-mode-unknown",
+        "session-folder-unknown",
+        "my-browser-unknown",
+    ],
+)
+def test_unknown_browser_settings_refused(tmp_path: Path, field_yaml: str) -> None:
+    _browser_settings_project(tmp_path, field_yaml)
+
+    with pytest.raises(ConfigError) as exc_info:
+        load_project(tmp_path)
+
+    message = str(exc_info.value)
+    assert "automation.yaml" in message
+    assert field_yaml.split(":", 1)[0] in message

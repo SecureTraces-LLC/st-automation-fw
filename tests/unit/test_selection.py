@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from sta_fw import selection, selection_plugin
-from sta_fw.config import ConfigError, Project, load_project
+from sta_fw.config import BrowserMode, ConfigError, Project, load_project
 from sta_fw.markers import CatalogueEntry
 from sta_fw.selection import (
     MAX_SELECTION_BYTES,
@@ -349,9 +349,46 @@ def test_load_suites_loads_valid_yaml_ignores_uppercase_suffix_and_allows_reserv
         RefEntry(key="jira", value="PROJ-123"),
     ]
     assert suite.exclude == [TagEntry(tag="slow")]
+    assert suite.browser_mode is None
 
     with pytest.raises(ValidationError):
         suite.name = "Changed"
+
+
+@pytest.mark.parametrize("mode", ["clean", "sign_in_profile", "my_browser"])
+def test_load_suites_parses_browser_mode(tmp_path: Path, mode: BrowserMode) -> None:
+    project = _make_project(
+        tmp_path,
+        suites={
+            "signoff.yaml": f"name: Sign-off\nbrowser_mode: {mode}\ninclude:\n  - sales\n",
+        },
+    )
+
+    suites = load_suites(project)
+
+    assert suites["signoff"].browser_mode == mode
+
+
+@pytest.mark.parametrize(
+    "raw_mode",
+    ["unknown_mode", "123", "true"],
+    ids=["unknown-string", "integer", "boolean"],
+)
+def test_load_suites_refuses_invalid_browser_mode(tmp_path: Path, raw_mode: str) -> None:
+    project = _make_project(
+        tmp_path,
+        suites={
+            "bad_mode.yaml": f"name: Bad\nbrowser_mode: {raw_mode}\ninclude:\n  - sales\n",
+        },
+    )
+
+    with pytest.raises(ConfigError) as exc_info:
+        load_suites(project)
+
+    message = str(exc_info.value)
+    assert "suites/bad_mode.yaml" in message
+    assert "browser_mode" in message
+    assert raw_mode not in message
 
 
 @pytest.mark.parametrize(

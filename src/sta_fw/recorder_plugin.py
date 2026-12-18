@@ -13,7 +13,7 @@ from typing import Literal
 import pytest
 
 from sta_fw import __version__
-from sta_fw.apps import APPS_USED_KEY
+from sta_fw.apps import APPS_USED_KEY, BROWSER_MODE_KEY, BROWSER_PROVIDER_KEY
 from sta_fw.backup import ensure_project_database
 from sta_fw.config import Project
 from sta_fw.database import DatabaseError, database_path
@@ -54,6 +54,15 @@ def _parallel_limit(config: pytest.Config) -> int:
 def _browser_name(config: pytest.Config) -> str:
     raw: object = config.getoption("--browser", default="chromium")
     return raw if isinstance(raw, str) and raw else "chromium"
+
+
+def _browser_visible(config: pytest.Config) -> bool | None:
+    provider = config.stash.get(BROWSER_PROVIDER_KEY, None)
+    return None if provider is None else provider.visible
+
+
+def _browser_mode(config: pytest.Config) -> str | None:
+    return config.stash.get(BROWSER_MODE_KEY, None)
 
 
 def _safe_arg_label(raw: str, project_root: Path) -> str:
@@ -151,6 +160,8 @@ class _RecorderPlugin:
                 git_dirty=git_dirty,
                 browser=_browser_name(session.config),
                 framework_version=__version__,
+                browser_visible=_browser_visible(session.config),
+                browser_mode=_browser_mode(session.config),
             )
             self._recorder.create_run(metadata)
         self._run_started = True

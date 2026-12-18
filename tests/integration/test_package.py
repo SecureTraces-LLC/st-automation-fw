@@ -77,8 +77,6 @@ def test_installed_wheel_loads_pytest_plugin(tmp_path: Path) -> None:
     assert "sta_fw/dashboard/history_store.py" in names
     assert "sta_fw/dashboard/run_summary.py" in names
     assert "sta_fw/schema/0001_initial.sql" in names
-    assert "sta_fw/schema/0002_publishing.sql" in names
-    assert "sta_fw/schema/0003_allure_report.sql" in names
     assert "sta_fw/reports/report.html.j2" in names
     assert {
         "sta_fw/template/automation.yaml",

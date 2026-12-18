@@ -204,13 +204,17 @@ def _save_screenshot(page: ScreenshotPage, target: Path, files_dir: Path) -> Non
     write_inside(target, files_dir, _capture)
 
 
+def may_capture_screenshots(item: pytest.Item, *, enabled: bool) -> bool:
+    """Whether a screenshot of this case's pages may be taken: the project allows failure
+    screenshots and the case is not tagged as showing sensitive screens."""
+    return enabled and item.get_closest_marker(NO_SCREENSHOTS_TAG) is None
+
+
 def _capture_step_screenshots(
     ctx: _StepContext, step_record: StepRecord, error: BaseException
 ) -> None:
-    if not ctx.screenshots_enabled or ctx.pages is None:
-        return
     item = ctx.item
-    if item.get_closest_marker(NO_SCREENSHOTS_TAG) is not None:
+    if ctx.pages is None or not may_capture_screenshots(item, enabled=ctx.screenshots_enabled):
         return
     run_ctx = item.config.stash.get(RUN_KEY, None)
     if run_ctx is None:

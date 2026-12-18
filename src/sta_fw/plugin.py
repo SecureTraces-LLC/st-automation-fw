@@ -9,10 +9,12 @@ from pathlib import Path
 import pytest
 
 from sta_fw import __version__
-from sta_fw.apps import add_app_options, configure_apps
+from sta_fw.apps import BROWSER_NOTE_KEY, add_app_options, configure_apps, prepare_browser_mode
+from sta_fw.browser_modes import BROWSER_MODES, SessionFolderError, prepare_session_root
 from sta_fw.case_timeout import configure_case_timeout
 from sta_fw.catalogue import write_catalogue
 from sta_fw.config import READ_ONLY_TAG, ConfigError, Project, load_project, production_refusals
+from sta_fw.files import PathOutsideBaseError
 from sta_fw.folders import Folders, folder_problems, resolve_folders, work_folder_message
 from sta_fw.markers import (
     CatalogueEntry,
@@ -24,6 +26,7 @@ from sta_fw.markers import (
 from sta_fw.masking import MASKER_KEY, run_secrets, secret_variant_problem, short_secrets_problem
 from sta_fw.recorder_plugin import add_recorder_options, configure_recorder
 from sta_fw.runs import add_run_options, configure_run, current_machine
+from sta_fw.saved_sign_ins import configure_saved_sign_ins
 from sta_fw.secrets import declare_run_secrets, end_run_secrets
 from sta_fw.selection_plugin import (
     add_selection_options,
@@ -67,6 +70,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         metavar="NAME",
         help="Pick the environment file from environments/<NAME>.yaml (default: project default)",
+    )
+    group.addoption(
+        "--browser-mode",
+        action="store",
+        default=None,
+        choices=BROWSER_MODES,
+        help="Which browser the cases use (default: browser_mode in automation.yaml)",
     )
     group.addoption(
         "--sta-fw-catalogue",
@@ -193,10 +203,22 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[FOLDERS_KEY] = folders
     config.stash[_SECRET_VALUES_KEY] = values
     config.stash[MASKER_KEY] = masker
-    configure_run(config, folders.work, current_machine())
+    run = configure_run(config, folders.work, current_machine())
+    try:
+        sessions = prepare_session_root(project.root, folders, project.settings.session_folder)
+    except OSError as exc:
+        # The framework's own messages name no path or secret.
+        detail = str(exc) if isinstance(exc, SessionFolderError | PathOutsideBaseError) else ""
+        raise pytest.UsageError(
+            f"The session folder could not be prepared: {detail or type(exc).__name__}"
+        ) from None
+    configure_saved_sign_ins(config, sessions, env_name)
     configure_steps(config, project)
     configure_case_timeout(config, project)
     configure_recorder(config, project, env_name, folders, catalogue_key=CATALOGUE_KEY)
+    # After the recorder has claimed the run, so a second process given the same run id is
+    # refused before it writes into that run's files folder.
+    prepare_browser_mode(config, project, env_name, sessions, run.files_dir)
 
 
 class _PostSortPlugin:
@@ -337,4 +359,6 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
     env_name = config.stash.get(ENV_NAME_KEY, None)
     if env_name is not None:
         lines.append(f"environment: {env_name}")
+    if (note := config.stash.get(BROWSER_NOTE_KEY, None)) is not None:
+        lines.append(f"browser: {note}")
     return lines

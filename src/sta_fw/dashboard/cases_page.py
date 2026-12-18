@@ -10,6 +10,7 @@ from pathlib import Path
 from nicegui import run, ui
 from nicegui.events import ValueChangeEventArguments
 
+from sta_fw.config import BrowserMode
 from sta_fw.dashboard.catalogue_store import (
     NO_RESULT,
     RESULT_STATUSES,
@@ -211,7 +212,12 @@ class _CasesPage:
             self.set_status(pairs)
             return
         error.set_visibility(False)
-        self.open_summary(pairs, f"Suite: {suite.name}", self.suite_buttons[key])
+        self.open_summary(
+            pairs,
+            f"Suite: {suite.name}",
+            self.suite_buttons[key],
+            browser_mode=suite.browser_mode,
+        )
 
     def render_filters(self) -> None:
         self.filters_box.clear()
@@ -396,7 +402,14 @@ class _CasesPage:
         noun = "selected case" if len(pairs) == 1 else "selected cases"
         self.open_summary(pairs, f"{len(pairs)} {noun}", self.run_selected_button)
 
-    def open_summary(self, pairs: tuple[Pair, ...], label: str, opener: ui.button) -> None:
+    def open_summary(
+        self,
+        pairs: tuple[Pair, ...],
+        label: str,
+        opener: ui.button,
+        *,
+        browser_mode: BrowserMode | None = None,
+    ) -> None:
         snapshot = self.snapshot
         if self.starting:
             return
@@ -410,6 +423,7 @@ class _CasesPage:
             label,
             set_starting=self.set_starting,
             cancel=partial(self.cancel_summary, opener),
+            browser_mode=browser_mode,
         ).open(self.summary_box)
         self.summary_open = True
 

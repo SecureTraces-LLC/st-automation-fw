@@ -21,6 +21,7 @@ from sta_fw.case_timeout import (
     _CaseTimeoutPlugin,
     _send_async_exception,
     arm_thread_timeout,
+    case_time_paused,
     format_duration,
     timeout_marker_path,
 )
@@ -892,3 +893,191 @@ def test_a_disarm_cut_short_is_finished_before_the_next_phase_arms() -> None:
     assert first.done
     assert len(second.armed) == 1
     _finish(teardown)
+
+
+class _FakePluginManager:
+    def __init__(self, plugin: object | None) -> None:
+        self.plugin = plugin
+
+    def get_plugin(self, _name: str) -> object | None:
+        return self.plugin
+
+
+def _item_with_plugin(plugin: object | None) -> pytest.Item:
+    item = _FakeItem()
+    item.config.pluginmanager = _FakePluginManager(plugin)  # type: ignore[attr-defined]
+    return item.as_item()
+
+
+def test_pausing_stops_the_phase_clock_and_re_arms_with_what_was_left() -> None:
+    clock = _FakeClock(0.0)
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=60), arm_func=arm, clock=clock)
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+    call = plugin.pytest_runtest_call(item)
+    clock.now = 10.0
+    next(call)
+
+    with plugin.paused(item):
+        assert arm.disarmed == 1
+        assert len(arm.armed) == 1
+        clock.now = 400.0
+
+    assert arm.armed == [(50.0, "Case timed out after 1m"), (50.0, "Case timed out after 1m")]
+    assert arm.disarmed == 1
+    _finish(call)
+    assert arm.disarmed == 2
+
+
+def test_time_spent_paused_is_added_to_the_deadline_of_the_setup_and_call_phases() -> None:
+    clock = _FakeClock(0.0)
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=60), arm_func=arm, clock=clock)
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+    setup = plugin.pytest_runtest_setup(item)
+    next(setup)
+    with plugin.paused(item):
+        clock.now = 300.0
+    _finish(setup)
+
+    call = plugin.pytest_runtest_call(item)
+    next(call)
+
+    assert item.stash[case_timeout._DEADLINE_KEY] == 360.0
+    assert arm.armed[-1] == (60.0, "Case timed out after 1m")
+    _finish(call)
+
+
+def test_a_pause_in_teardown_does_not_move_the_case_deadline() -> None:
+    clock = _FakeClock(0.0)
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=60), arm_func=arm, clock=clock)
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+    call = plugin.pytest_runtest_call(item)
+    next(call)
+    _finish(call)
+    deadline = item.stash[case_timeout._DEADLINE_KEY]
+    teardown = plugin.pytest_runtest_teardown(item)
+    next(teardown)
+
+    with plugin.paused(item):
+        clock.now = 120.0
+
+    assert item.stash[case_timeout._DEADLINE_KEY] == deadline
+    assert arm.armed[-1] == (60.0, "Case timed out after 1m")
+    _finish(teardown)
+
+
+def test_pausing_a_phase_that_ran_out_meanwhile_re_arms_to_end_it_at_once() -> None:
+    clock = _FakeClock(0.0)
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=10), arm_func=arm, clock=clock)
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+    call = plugin.pytest_runtest_call(item)
+    next(call)
+    clock.now = 50.0
+
+    with plugin.paused(item):
+        pass
+
+    # No time was paused, so the 10s limit that ran out is armed to fire at once.
+    assert arm.armed[-1][0] == case_timeout._OVERDUE_TIMER_SECONDS
+    _finish(call)
+
+
+def test_pausing_outside_a_phase_does_nothing() -> None:
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=10), arm_func=arm, clock=_FakeClock(0.0))
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+
+    with plugin.paused(item):
+        pass
+
+    assert arm.armed == []
+    assert arm.disarmed == 0
+
+
+def test_pausing_another_case_does_nothing() -> None:
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=10), arm_func=arm, clock=_FakeClock(0.0))
+    running = _FakeItem(nodeid="a.py::test_a").as_item()
+    other = _FakeItem(nodeid="b.py::test_b").as_item()
+    plugin.pytest_runtest_protocol(running)
+    call = plugin.pytest_runtest_call(running)
+    next(call)
+
+    with plugin.paused(other):
+        pass
+
+    assert arm.disarmed == 0
+    assert len(arm.armed) == 1
+    _finish(call)
+
+
+def test_a_phase_that_ends_inside_the_pause_is_not_armed_again() -> None:
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=10), arm_func=arm, clock=_FakeClock(0.0))
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+    call = plugin.pytest_runtest_call(item)
+    next(call)
+
+    with plugin.paused(item):
+        _finish(call)
+
+    assert len(arm.armed) == 1
+
+
+def test_a_failed_re_arm_after_a_pause_fails_the_case() -> None:
+    arms = 0
+
+    def arm(_item: pytest.Item, _seconds: float, _message: str) -> Callable[[], None]:
+        nonlocal arms
+        arms += 1
+        if arms > 1:
+            raise OSError("no timer")
+        return lambda: None
+
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=10), arm_func=arm, clock=_FakeClock(0.0))
+    item = _FakeItem().as_item()
+    plugin.pytest_runtest_protocol(item)
+    call = plugin.pytest_runtest_call(item)
+    next(call)
+
+    with (
+        pytest.raises(pytest.fail.Exception, match=r"could not be started again \(OSError\)"),
+        plugin.paused(item),
+    ):
+        pass
+
+
+def test_case_time_paused_without_a_case_is_a_no_op() -> None:
+    with case_time_paused(None):
+        pass
+
+
+def test_case_time_paused_without_the_plugin_is_a_no_op() -> None:
+    with case_time_paused(_item_with_plugin(None)):
+        pass
+
+
+def test_case_time_paused_uses_the_registered_plugin() -> None:
+    clock = _FakeClock(0.0)
+    arm = _ArmRecorder()
+    plugin = _CaseTimeoutPlugin(timedelta(seconds=60), arm_func=arm, clock=clock)
+    item = _item_with_plugin(plugin)
+    plugin.pytest_runtest_protocol(item)
+    call = plugin.pytest_runtest_call(item)
+    next(call)
+
+    with case_time_paused(item):
+        assert arm.disarmed == 1
+        clock.now = 5.0
+
+    assert len(arm.armed) == 2
+    _finish(call)

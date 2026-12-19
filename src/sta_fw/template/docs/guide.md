@@ -310,8 +310,8 @@ run** (or `--browser-mode` on `sta-fw run`).
 
 Sign-in profile:
 
-1. On the dashboard, choose **Open sign-in browser** (shown when **Browser** is **Sign-in profile**). A browser
-   opens with a tab for each app.
+1. In **Review run**, set **Browser** to **Sign-in profile** and choose **Open sign-in browser**. A browser opens
+   with a tab for each app.
 2. Sign into each app, then close that browser. The profile keeps the sessions.
 3. Start runs as usual. A run cannot start while the sign-in browser is open. When a session expires, the app
    signs in again, and a step that needs you is handed to you as above.
@@ -321,10 +321,14 @@ My browser:
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
    in the Edge or Chrome profile you want to use. Set `my_browser: chrome` for Chrome, and `my_browser_profile`
    when it is not the default profile.
-2. Open the browser yourself (a run never starts it), start the run, and approve the connection when the
-   extension asks.
+2. Open the browser yourself (a run never starts it), start the run, and choose **Allow** within 5 minutes when
+   the extension asks to connect. When it does not connect, see
+   [If My browser does not connect](running.md#if-my-browser-does-not-connect).
 3. The run's tabs open in a tab group named after the project and close when their case ends. Traces and
    screenshots of failed cases record your own browser, so they can hold your own sessions.
+
+My browser is tested with Edge on Windows. Chrome, macOS and Linux use the same Playwright connection but are
+not tested.
 
 `session_folder: project` keeps the sessions in a git-ignored `.sessions/` folder in the project, so they survive
 a reset of the work folder. Copying or syncing the project folder then copies them too; Setup warns when the

@@ -55,6 +55,47 @@ can close the old tab. Wait for a run to end, or stop it, before you switch.
 
 The **Run** page shows each case as it runs and the step it is on. Choose **Stop** to end a run early.
 
+### Choose the browser
+
+**Browser** in **Review run** picks the browser the cases use. Your engineers set the usual choice; keep it unless
+they ask otherwise.
+
+| Browser | What the cases use | What you do |
+|---|---|---|
+| Clean browser | A fresh browser. Cases run in parallel | Nothing |
+| Sign-in profile | A fresh browser that starts with the sign-ins of a browser profile. Cases run in parallel | Sign into the profile once, as below |
+| My browser | Your own Edge or Chrome, with the sign-ins you already have there. One case at a time | Approve the connection, as below |
+
+Sign-in profile:
+
+1. In **Review run**, set **Browser** to **Sign-in profile** and choose **Open sign-in browser**. A browser opens
+   with a tab for each app.
+2. Sign into each app, then close that browser. It keeps the sign-ins for later runs.
+3. Choose **Start run**. A run cannot start while the sign-in browser is open.
+
+My browser:
+
+1. Once, install the
+   [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
+   in your Edge, or in Chrome if your engineers set the project to Chrome.
+2. Open Edge yourself before you start the run. A run never opens it.
+3. Start the run. When the first case starts, the extension opens a tab in Edge that asks to connect. Choose
+   **Allow** within 5 minutes.
+4. The run's tabs open in a tab group named "Automation: <project name>" and close when their case ends. Your own
+   tabs stay open.
+
+Screenshots and trace files of failed cases then show your own browser, so they can hold your own sign-ins.
+
+#### If My browser does not connect
+
+| The case fails with | What to do |
+|---|---|
+| "Open Edge first: My browser uses the Edge you already have open" | Open Edge. The next case in the run tries again by itself. |
+| "Could not connect to your Edge" and "did not connect within" | Nobody chose **Allow** within 5 minutes. Close every tab the extension opened, start the run again, and choose **Allow** on the new tab. **Allow** on a tab left from an earlier run does nothing, because each run makes a new connection. |
+| "Could not connect to your Edge" with another reason | Check that the extension is installed in the browser profile the run uses. That is your main profile unless your engineers set another. Then start the run again. |
+
+After a failed connection, every case left in that run fails with the same message, so start a new run.
+
 ### When a case waits for you
 
 Some sites ask for more than a password: a code sent by email or text message, a code from an authenticator app,

@@ -16,6 +16,7 @@ from threading import Thread
 from typing import cast
 
 from nicegui import app, run, ui
+from starlette.responses import PlainTextResponse
 
 from sta_fw.backup import (
     BACKUP_RESTORE_FALLBACK,
@@ -36,6 +37,13 @@ from sta_fw.dashboard.setup_page import FolderOpener, render_setup_page
 from sta_fw.dashboard.sources import DASHBOARD_TITLE, load_configuration, work_folder_problem
 from sta_fw.dashboard.styles import DASHBOARD_CSS
 from sta_fw.dashboard.switch_page import render_switch_page
+from sta_fw.dashboard.upgrade_guard import (
+    INSTANCE_PATH,
+    UPDATE_WATCH,
+    UPDATED_MESSAGE,
+    forget_instance,
+    record_instance,
+)
 from sta_fw.dashboard.waiting_notice import render_waiting_notice
 from sta_fw.database import DatabaseError, database_path
 from sta_fw.desktop import desktop_environment
@@ -45,6 +53,7 @@ from sta_fw.setup_checks import WhichLookup
 
 _LOG = logging.getLogger(__name__)
 _DASHBOARD_STATE: dict[str, Path | None] = {"project_root": None}
+_INSTANCE_TOKEN: dict[str, str] = {}
 _PRIMARY_COLOR = "#1e40af"
 _HISTORY_FALLBACK = "Could not read the local run history"
 # Long enough for a stopped run to finalise, publish (an Allure build may take 60 s) and back
@@ -185,7 +194,24 @@ def _render_shell(title: str, project_root: Path, *, active: str) -> ui.label:
                     ui.page_title(f"{text} - {title}")
                     link.props('aria-current="page"')
     render_waiting_notice(project_root)
+    _render_update_notice()
     return heading
+
+
+def _render_update_notice() -> None:
+    notice = ui.label(UPDATED_MESSAGE).classes("sta-panel sta-update-notice font-semibold")
+    notice.props('role="alert"')
+    notice.set_visibility(UPDATE_WATCH.changed())
+
+    def check() -> None:
+        if not notice.is_deleted and UPDATE_WATCH.changed():
+            notice.set_visibility(True)
+
+    ui.timer(5.0, check)
+
+
+async def _instance_answer() -> PlainTextResponse:
+    return PlainTextResponse(_INSTANCE_TOKEN.get("token", ""))
 
 
 def _restore_database_on_start(project: Project, folders: Folders) -> bool:
@@ -302,6 +328,8 @@ def build_dashboard(
     if _close_on_shutdown not in app._shutdown_handlers:
         app.on_shutdown(_close_on_shutdown)
     render_shell = partial(_render_shell, project_title, project_root)
+    if not any(getattr(route, "path", None) == INSTANCE_PATH for route in app.routes):
+        app.add_api_route(INSTANCE_PATH, _instance_answer, methods=["GET"])
 
     @ui.page("/")
     def index() -> None:
@@ -317,15 +345,15 @@ def build_dashboard(
 
     @ui.page("/run")
     def current_run() -> None:
-        render_run_page(project_root, render_shell, None)
+        render_run_page(project_root, render_shell, None, folder_opener)
 
     @ui.page("/run/{run_id}")
     def run_by_id(run_id: str) -> None:
-        render_run_page(project_root, render_shell, run_id)
+        render_run_page(project_root, render_shell, run_id, folder_opener)
 
     @ui.page("/history")
     def history() -> None:
-        render_history_page(project_root, render_shell, open_artifact_file)
+        render_history_page(project_root, render_shell, open_artifact_file, folder_opener)
 
     @ui.page("/insights")
     def insights() -> None:
@@ -367,6 +395,8 @@ def run_dashboard(
         backup_on_close=backup_on_close,
         project_title=project_title,
     )
+    fingerprint = UPDATE_WATCH.start(project_root)
+    _INSTANCE_TOKEN["token"] = record_instance(project_root, valid_port, fingerprint)
     handle_hangup = sys.platform != "win32" and signal.getsignal(signal.SIGHUP) is signal.SIG_DFL
     if sys.platform != "win32" and handle_hangup:
         # A closed terminal sends SIGHUP, which uvicorn leaves fatal; as SIGTERM it closes the
@@ -383,5 +413,6 @@ def run_dashboard(
             language="en-US",
         )
     finally:
+        forget_instance(project_root, _INSTANCE_TOKEN.pop("token", ""))
         if sys.platform != "win32" and handle_hangup:
             signal.signal(signal.SIGHUP, signal.SIG_DFL)

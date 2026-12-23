@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import socket
+import sys
+import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
 from sta_fw.dashboard.app import run_dashboard
 from sta_fw.dashboard.guard import MAX_PORT, MIN_PORT
+from sta_fw.dashboard.upgrade_guard import start_problem
 
 
 def pick_free_port() -> int:
@@ -55,6 +58,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     project_root: Path = args.project.resolve()
+    running, problem = start_problem(project_root)
+    if problem is not None:
+        print(problem, file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    if running is not None:
+        print(f"The dashboard for this project is already open: {running.url}", flush=True)
+        if not args.no_browser:
+            webbrowser.open(running.url)
+        return
     port: int = pick_free_port() if args.port == 0 else args.port
     print(f"Dashboard listening on http://127.0.0.1:{port}/", flush=True)
     try:

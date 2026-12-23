@@ -12,6 +12,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 from sta_fw.config import ConfigError
+from sta_fw.files import is_link_or_reparse, read_bytes_bounded, write_bytes_atomic
 
 _VARIABLE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
@@ -144,3 +145,58 @@ def missing_secrets(
     requested = list(dict.fromkeys(names))
     found = secret_values(requested, project_root, environ=environ, dotenv=dotenv)
     return [name for name in requested if name not in found]
+
+
+_DOTENV_LINE_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_DOTENV_MAX_BYTES = 1024 * 1024
+BACKSLASH = "\\"
+
+
+def _dotenv_quoted(value: str) -> str:
+    # python-dotenv reads a single-quoted value literally, except for these two escapes.
+    return "'" + value.replace(BACKSLASH, BACKSLASH * 2).replace("'", BACKSLASH + "'") + "'"
+
+
+def write_dotenv_values(project_root: Path, updates: Mapping[str, str]) -> None:
+    """Set variables in the project's `.env`, keeping every other line as it was.
+
+    A name already set is replaced where it stands (a repeat of it is dropped, so the file holds
+    one value); a new name is added at the end. The file is replaced in one step, so a failed
+    write leaves the old file. Values are never logged or echoed in an error.
+    """
+    for name, value in updates.items():
+        if _VARIABLE_NAME_RE.fullmatch(name) is None:
+            raise ConfigError(f"{name!r} is not a valid variable name")
+        if any(char in value for char in ("\r", "\n", "\x00")):
+            raise ConfigError(f"{name}: the value must be a single line")
+    path = project_root / ".env"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        lines: list[str] = []
+    else:
+        if is_link_or_reparse(info):
+            raise ConfigError(".env: is a link; edit the file it points to by hand")
+        try:
+            lines = (
+                read_bytes_bounded(path, max_bytes=_DOTENV_MAX_BYTES).decode("utf-8").splitlines()
+            )
+        except UnicodeDecodeError:
+            raise ConfigError(".env: not UTF-8 text (save it as UTF-8)") from None
+    written: set[str] = set()
+    kept: list[str] = []
+    for line in lines:
+        match = _DOTENV_LINE_RE.match(line)
+        key = None if match is None else match.group(1)
+        if key is None or key not in updates:
+            kept.append(line)
+        elif key not in written:
+            kept.append(f"{key}={_dotenv_quoted(updates[key])}")
+            written.add(key)
+    kept.extend(
+        f"{name}={_dotenv_quoted(value)}" for name, value in updates.items() if name not in written
+    )
+    try:
+        write_bytes_atomic(path, ("\n".join(kept) + "\n").encode("utf-8"))
+    except OSError:
+        raise ConfigError(".env: cannot be written") from None

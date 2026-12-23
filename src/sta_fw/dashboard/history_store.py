@@ -238,6 +238,14 @@ def _accepted_manifest(
     return snapshot
 
 
+def report_manifest(
+    folders: Folders, entry: HistoryRun, project_name: str
+) -> tuple[Path, Path, PublishedRun]:
+    """The base, the report folder below it and its accepted manifest, for reading report files."""
+    base, folder = _report_location(folders, entry)
+    return base, folder, _accepted_manifest(base, folder, entry, project_name)
+
+
 def resolve_allure_report(folders: Folders, entry: HistoryRun, project_name: str) -> Path:
     base, folder = _report_location(folders, entry)
     path = unlinked_file(base, folder / ALLURE_REPORT_FILENAME)

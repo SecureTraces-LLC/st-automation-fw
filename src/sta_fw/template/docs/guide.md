@@ -83,6 +83,7 @@ The starter's `automation.yaml` sets `name` and `default_environment: qa`. These
 | `traces` | `failed` (default) or `all` |
 | `allure_report` | Try to generate Allure, default `true` |
 | `show_browser` | Show the browser windows during runs, default `true`. See [Sign-ins that need a person](#sign-ins-that-need-a-person) |
+| `retry_failed_cases` | When cases fail in a dashboard run, run them once more to spot flaky ones, default `true` |
 | `flash_browser_window` | On Windows, flash the browser's taskbar button when a case waits for you, default `true` |
 | `browser_mode` | `clean` (default), `sign_in_profile` or `my_browser`. See [Browser modes](#browser-modes) |
 | `session_folder` | Where sign-in sessions live: `work` (default) or `project`. See [Browser modes](#browser-modes) |

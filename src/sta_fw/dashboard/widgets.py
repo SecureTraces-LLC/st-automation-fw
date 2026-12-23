@@ -132,13 +132,23 @@ def labelled_number(
     return number
 
 
-def labelled_text(label: str, *, value: str, on_change: Callable[[str], None]) -> ui.element:
+def labelled_text(
+    label: str, *, value: str, on_change: Callable[[str], None], secret: bool = False
+) -> ui.element:
+    """A labelled text input; `secret` hides what is typed and keeps browsers from saving it."""
     with ui.element("div").classes("sta-field"):
         label_element = TextTag("label", label)
-        text_input = ui.element("input").classes("sta-control sta-mono")
+        text_input = ui.element("input").classes(
+            "sta-control" if secret else "sta-control sta-mono"
+        )
         label_element.props["for"] = text_input.html_id
         text_input.props.update(
-            {"type": "text", "value": value, "spellcheck": "false", "autocomplete": "off"}
+            {
+                "type": "password" if secret else "text",
+                "value": value,
+                "spellcheck": "false",
+                "autocomplete": "new-password" if secret else "off",
+            }
         )
     _emit_value(text_input, on_change, event="input")
     return text_input

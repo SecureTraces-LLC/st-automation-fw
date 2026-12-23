@@ -32,7 +32,12 @@ that tag.
   Call `reveal()` only where the value goes into a page or a header.
 - Agents never ask for, read, print or store real credentials. A run fails if it needs a credential the user
   has yet to set.
-- The framework stores no passwords. If a helper needs to store a password hash, it uses Argon2id (`argon2-cffi`).
+- Setup's "Passwords and keys" writes a typed value straight into the project's git-ignored `.env` on this
+  computer. The value travels only from the page to the local dashboard (which the request guard limits to this
+  user's browser), is never shown, sent back to the page or logged, and the input is cleared after the save. The
+  input is a password field that browsers are asked not to save. A value set by the computer's own settings is
+  listed but not editable there, because it would win over `.env` anyway.
+- Apart from that `.env` write, the framework stores no passwords. If a helper needs to store a password hash, it uses Argon2id (`argon2-cffi`).
   It uses bcrypt only if the target system requires it. Plaintext and fast hashes are forbidden.
 
 ## Child processes

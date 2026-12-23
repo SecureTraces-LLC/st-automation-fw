@@ -275,6 +275,11 @@ header :focus-visible { outline-color: #ffffff !important; }
   border: 1px solid #64748b;
   background: var(--sta-surface);
 }
+.sta-update-notice {
+  margin: var(--sta-space-3);
+  border-left: 4px solid #b45309;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 40rem) {
   .sta-nav-link { padding-inline: var(--sta-space-1); }
   .sta-tree-children { padding-left: var(--sta-space-1); margin-left: 0; }

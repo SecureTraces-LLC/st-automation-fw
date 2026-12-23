@@ -23,6 +23,7 @@ from websockets.sync.client import connect
 from websockets.typing import Origin
 
 from sta_fw.a11y import assert_accessible
+from sta_fw.dashboard.upgrade_guard import instance_file
 from sta_fw.setup_checks import check_allure_tools
 from tests.browser_styles import assert_readable_text
 
@@ -198,6 +199,9 @@ def _dashboard_process(
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+            # On Windows terminate() ends the process before its own clean-up runs, so the note
+            # it left for a second start would stay in the real app data folder.
+            instance_file(project_root).unlink(missing_ok=True)
 
 
 @pytest.fixture(scope="module")
@@ -325,7 +329,11 @@ def test_setup_page_open_missing_work_folder_reports_status(
     expect(status).to_contain_text("checks:", timeout=_CHECKS_DONE_TIMEOUT_MS)
 
     page.get_by_role("button", name="Open work folder").click()
-    expect(status).to_have_text("This folder will be created on the first run.")
+    expect(status).to_have_text(
+        "This folder does not exist yet. The first run creates it, or select "
+        "Create folder to make it now."
+    )
+    expect(page.get_by_role("button", name="Create folder: the work folder")).to_be_visible()
 
 
 @pytest.mark.parametrize("exit_code", [0, 7], ids=["success", "failure"])

@@ -13,6 +13,7 @@ from nicegui import run, ui
 
 from sta_fw.config import CONFIG_READ_ERROR
 from sta_fw.dashboard.display import display_masker
+from sta_fw.dashboard.setup_editors import OutputFolderPicker, PasswordsPanel
 from sta_fw.dashboard.sources import DASHBOARD_TITLE, load_configuration
 from sta_fw.dashboard.widgets import ShellRenderer, focus, heading, page_heading, set_project_title
 from sta_fw.folders import Folders
@@ -161,6 +162,7 @@ def render_setup_page(
     selected: InstallFix | None = None
     confirmation_revision = 0
     fix_buttons: dict[str, ui.button] = {}
+    create_buttons: dict[str, ui.button] = {}
     output: SimpleQueue[str] = SimpleQueue()
 
     async def open_folder(key: str) -> None:
@@ -170,11 +172,38 @@ def render_setup_page(
         try:
             await run.io_bound(folder_opener, target)
         except FileNotFoundError:
-            status_label.set_text("This folder will be created on the first run.")
+            create_buttons[key].set_visibility(True)
+            status_label.set_text(
+                "This folder does not exist yet. The first run creates it, or select "
+                "Create folder to make it now."
+            )
         except NotADirectoryError:
             status_label.set_text("This path points to a file. Check the folder setting.")
         except OSError:
             status_label.set_text("Could not open the folder. Try opening the path shown above.")
+
+    async def create_folder(key: str) -> None:
+        target = folder_state.get(key)
+        if target is None:
+            return
+        try:
+            await run.io_bound(partial(target.mkdir, parents=True, exist_ok=True))
+        except OSError:
+            status_label.set_text(
+                "Could not create the folder. Check that the drive is connected and that you "
+                "may write there."
+            )
+            return
+        create_buttons[key].set_visibility(False)
+        status_label.set_text("Created the folder.")
+        await open_folder(key)
+
+    def copy_path(key: str) -> None:
+        target = folder_state.get(key)
+        if target is None:
+            return
+        ui.clipboard.write(str(target))
+        status_label.set_text("Copied the folder's path. Paste it into File Explorer.")
 
     def sync_buttons() -> None:
         locally_busy = checking or installing or selected is not None
@@ -278,18 +307,57 @@ def render_setup_page(
             with ui.element("section").classes("sta-panel").props('aria-label="Output folder"'):
                 heading("Output folder (shared reports)", 3).classes("sta-folder-title")
                 output_path_label = ui.label(_LOADING_FOLDER_TEXT).classes("sta-mono sta-detail")
-                open_output_btn = ui.button(
-                    "Open output folder", on_click=partial(open_folder, "output")
-                ).props("outline")
-                open_output_btn.set_visibility(False)
+                with ui.row().classes("items-center gap-2") as output_actions:
+                    ui.button("Open output folder", on_click=partial(open_folder, "output")).props(
+                        "outline"
+                    )
+                    ui.button("Copy path", on_click=partial(copy_path, "output")).props(
+                        'outline aria-label="Copy path of the output folder"'
+                    )
+                    create_buttons["output"] = ui.button(
+                        "Create folder", on_click=partial(create_folder, "output")
+                    ).props('outline aria-label="Create folder: the output folder"')
+                    create_buttons["output"].set_visibility(False)
+                    choose_output_btn = ui.button(
+                        "Choose folder…", on_click=lambda: choose_output()
+                    ).props('outline aria-label="Choose folder… for the output folder"')
+                output_actions.set_visibility(False)
 
             with ui.element("section").classes("sta-panel").props('aria-label="Work folder"'):
                 heading("Work folder (local run files)", 3).classes("sta-folder-title")
                 work_path_label = ui.label(_LOADING_FOLDER_TEXT).classes("sta-mono sta-detail")
-                open_work_btn = ui.button(
-                    "Open work folder", on_click=partial(open_folder, "work")
-                ).props("outline")
-                open_work_btn.set_visibility(False)
+                with ui.row().classes("items-center gap-2") as work_actions:
+                    ui.button("Open work folder", on_click=partial(open_folder, "work")).props(
+                        "outline"
+                    )
+                    ui.button("Copy path", on_click=partial(copy_path, "work")).props(
+                        'outline aria-label="Copy path of the work folder"'
+                    )
+                    create_buttons["work"] = ui.button(
+                        "Create folder", on_click=partial(create_folder, "work")
+                    ).props('outline aria-label="Create folder: the work folder"')
+                    create_buttons["work"].set_visibility(False)
+                work_actions.set_visibility(False)
+
+        def report(message: str) -> None:
+            if not status_label.is_deleted:
+                status_label.set_text(message)
+
+        picker = OutputFolderPicker(
+            project_root, lambda: folder_saved(), choose_output_btn, lambda text: report(text)
+        )
+        picker.build()
+
+        async def choose_output() -> None:
+            await picker.open(folder_state.get("output"))
+
+        async def folder_saved() -> None:
+            await refresh_checks()
+            if not status_label.is_deleted:
+                status_label.set_text(
+                    "Saved the output folder for this computer. New runs share their reports "
+                    "there; runs shared before stay in the old folder."
+                )
 
         async def load_checks() -> list[CheckResult]:
             nonlocal fix_buttons
@@ -306,17 +374,18 @@ def render_setup_page(
                 folder_state["work"] = snapshot.folders.work
                 output_path_label.set_text(str(snapshot.folders.output))
                 work_path_label.set_text(str(snapshot.folders.work))
-                open_output_btn.set_visibility(True)
-                open_work_btn.set_visibility(True)
+                output_actions.set_visibility(True)
+                work_actions.set_visibility(True)
             else:
                 folder_state["output"] = None
                 folder_state["work"] = None
                 output_path_label.set_text(_UNAVAILABLE_FOLDER_TEXT)
                 work_path_label.set_text(_UNAVAILABLE_FOLDER_TEXT)
-                open_output_btn.set_visibility(False)
-                open_work_btn.set_visibility(False)
+                output_actions.set_visibility(False)
+                work_actions.set_visibility(False)
             fix_buttons = _render_results_rows(tbody, snapshot.results, confirm)
             status_label.set_text(summarize_checks(snapshot.results))
+            await passwords.refresh()
             return snapshot.results
 
         async def refresh_checks() -> None:
@@ -375,6 +444,9 @@ def render_setup_page(
                     with ui.element("th").props('scope="col"'):
                         ui.label(header_text)
             tbody = ui.element("tbody")
+
+        passwords = PasswordsPanel(project_root, refresh_checks, report)
+        passwords.build()
 
         # Defer the initial check pass until the page renders so the event loop stays responsive.
         ui.timer(0.05, refresh_checks, once=True)

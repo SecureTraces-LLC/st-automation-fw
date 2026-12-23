@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from nicegui import run, ui
 
+from sta_fw.dashboard.auto_retry import RETRIES
 from sta_fw.dashboard.display import format_case_counts, hide_paths
 from sta_fw.dashboard.run_store import (
     RUNS,
@@ -34,6 +36,7 @@ from sta_fw.dashboard.widgets import (
     set_time,
     status_line,
 )
+from sta_fw.files import check_unlinked_path
 from sta_fw.masking import Masker
 from sta_fw.recorder import run_is_live
 from sta_fw.run_progress import (
@@ -48,6 +51,8 @@ from sta_fw.runs import current_machine, is_run_id, run_files_dir
 
 _LOG = logging.getLogger(__name__)
 _POLL_INTERVAL_S = 1.0
+# Planning a retry reads the catalogue, which can take a while on a large project.
+_RETRY_WAIT_POLLS = 120
 _NO_RUN = "No run is in progress. Go to Cases to start one."
 _NOT_A_RUN_ID = "This run link is invalid. Go to Cases to start a run."
 _PROCESS_ENDED = (
@@ -85,8 +90,10 @@ class _RunPage:
         title: ui.label,
         run_heading: ui.label,
         sources: PageSources | None = None,
+        folder_opener: Callable[[Path], None] | None = None,
     ) -> None:
         self.project_root = project_root
+        self.folder_opener = folder_opener
         self.run_id = run_id
         self.title = title
         self.run_heading = run_heading
@@ -116,6 +123,15 @@ class _RunPage:
                 self.show_identity(self.title.text)
             self.stop_button = ui.button("Stop", on_click=self.stop).classes("self-start")
             self.stop_button.set_visibility(RUNS.get(self.run_id) is not None)
+            with ui.row().classes("items-center gap-3") as self.finished_actions:
+                if self.folder_opener is not None:
+                    ui.button("Open run folder", on_click=self.open_run_folder).props("outline")
+                page_link("See it in History", "/history")
+                self.retry_link = ui.link("", "#")
+                self.retry_link.set_visibility(False)
+            self.finished_actions.set_visibility(False)
+            self.retry_polls = 0
+            self.retry_timer = ui.timer(_POLL_INTERVAL_S, self.show_retry, active=False)
         with (
             ui.element("div")
             .classes("sta-table-wrap w-full")
@@ -226,6 +242,9 @@ class _RunPage:
         unrecorded_end = notes is not None and notes.end_note is not None
         if (snapshot.finished or unrecorded_end or abandoned) and not going:
             self.timer.deactivate()
+            self.finished_actions.set_visibility(snapshot.finished)
+            if snapshot.finished and snapshot.state == "failed":
+                self.retry_timer.activate()
 
     def shown_end_notes(self, snapshot: RunSnapshot) -> EndNotes:
         notes = end_notes(snapshot, RUNS.end_notes(self.run_id))
@@ -264,6 +283,44 @@ class _RunPage:
                 if label.text != masked:
                     label.set_text(masked)
 
+    def show_retry(self) -> None:
+        self.retry_polls += 1
+        retry_id = RETRIES.get(self.run_id)
+        if retry_id is None:
+            if self.retry_polls >= _RETRY_WAIT_POLLS:
+                self.retry_timer.deactivate()
+            return
+        self.retry_timer.deactivate()
+        self.retry_link.set_text("Follow the automatic retry of the failed cases")
+        self.retry_link.props["href"] = f"/run/{retry_id}"
+        self.retry_link.set_visibility(True)
+        finished = self.last_status.rstrip()
+        if finished and not finished.endswith((".", "!", "?")):
+            finished += "."
+        self.set_status(
+            f"{finished} The failed cases are running once more to check whether they fail again."
+        )
+
+    async def open_run_folder(self) -> None:
+        if self.folder_opener is None or self.db_path is None:
+            return
+        work = self.db_path.parent
+        opener = self.folder_opener
+
+        def open_from_disk() -> None:
+            folder = run_files_dir(work, self.run_id)
+            check_unlinked_path(work, folder)
+            opener(folder)
+
+        try:
+            await run.io_bound(open_from_disk)
+        except FileNotFoundError:
+            self.set_status("Could not find this run's folder. Check the run in History.")
+        except OSError:
+            self.set_status("Could not open the run folder. Open it from History instead.")
+        else:
+            self.set_status("Opened the run folder in a new window.")
+
     async def stop(self) -> None:
         if self.stopping or self.stop_button.props.get("aria-disabled") == "true":
             return
@@ -296,7 +353,12 @@ def _cases_link() -> None:
     page_link("Go to Cases", "/cases")
 
 
-def render_run_page(project_root: Path, render_shell: ShellRenderer, run_id: str | None) -> None:
+def render_run_page(
+    project_root: Path,
+    render_shell: ShellRenderer,
+    run_id: str | None,
+    folder_opener: Callable[[Path], None] | None = None,
+) -> None:
     title = render_shell(active="run")
     with ui.element("div").classes("sta-page") as body:
         run_heading = page_heading(
@@ -304,7 +366,9 @@ def render_run_page(project_root: Path, render_shell: ShellRenderer, run_id: str
         ).props('tabindex="-1"')
         if run_id is not None:
             if is_run_id(run_id):
-                _RunPage(project_root, run_id, title, run_heading).build()
+                _RunPage(
+                    project_root, run_id, title, run_heading, folder_opener=folder_opener
+                ).build()
             else:
                 status_line(_NOT_A_RUN_ID)
                 _cases_link()
@@ -335,6 +399,6 @@ def render_run_page(project_root: Path, render_shell: ShellRenderer, run_id: str
                 return
             status.delete()
             with body:
-                _RunPage(project_root, chosen, title, run_heading, sources).build()
+                _RunPage(project_root, chosen, title, run_heading, sources, folder_opener).build()
 
         ui.timer(0.05, find, once=True)

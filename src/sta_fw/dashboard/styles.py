@@ -105,6 +105,16 @@ body [role="heading"].sta-folder-title { font-size: var(--sta-heading); }
   background: var(--sta-surface);
   overflow-wrap: anywhere;
 }
+.sta-case-card {
+  display: flex;
+  align-self: stretch;
+  flex-direction: column;
+  gap: var(--sta-space-2);
+  min-width: 0;
+  padding-top: var(--sta-space-3);
+  border-top: 1px solid var(--sta-edge);
+  overflow-wrap: anywhere;
+}
 .sta-folders, .sta-filter-fields {
   display: grid;
   gap: var(--sta-space-3);

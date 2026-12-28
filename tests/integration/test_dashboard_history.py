@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,7 +13,12 @@ from playwright.sync_api import Page, expect
 from sta_fw.a11y import assert_accessible
 from sta_fw.config import load_project
 from sta_fw.dashboard.display import format_local_time
-from sta_fw.database import database_path, ensure_database, format_utc_timestamp
+from sta_fw.database import (
+    connect_database,
+    database_path,
+    ensure_database,
+    format_utc_timestamp,
+)
 from sta_fw.folders import Folders
 from sta_fw.publish import STAGED_DIRNAME, publish_run
 from sta_fw.runs import current_machine, run_files_dir
@@ -175,7 +180,7 @@ def test_history_shows_imported_runs_and_issues_as_text_and_keeps_reports_off_ht
         expect(card.get_by_text(f"Run ID: {TEAM}")).to_be_visible()
         assert_readable_text(page)
         expect(page.locator("time[datetime]")).to_have_count(1)
-        expect(page.get_by_text("Saved browser recordings (traces)")).to_have_count(0)
+        expect(page.get_by_text("Saved browser recordings")).to_have_count(0)
         assert page.request.get(f"{url}/report.html").status == 404
         _check_wide_and_narrow(page)
         page.get_by_role("button", name=f"Open run report ({TEAM})").click()
@@ -397,3 +402,49 @@ def test_cleanup_confirms_and_reports_only_empty_month_folders(
             "Removed 1 of 1 month folders in the preview."
         )
         assert not month.exists()
+
+
+def test_a_failed_case_card_names_the_reason_and_keeps_its_technical_details_closed(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    db_path = database_path(folders.work)
+    ensure_database(db_path)
+    seed_run(
+        db_path,
+        OWN,
+        machine=current_machine(),
+        publish_state="not published",
+        results=(("ORD-2", "small", "failed"), ("ORD-1", "", "passed")),
+    )
+    message = (Path(__file__).parents[1] / "unit/failure_messages/wrong_text.txt").read_text(
+        encoding="utf-8"
+    )
+    with closing(connect_database(db_path)) as conn:
+        conn.execute(
+            "UPDATE results SET case_title = 'The cart shows the right total',"
+            " failure_phase = 'case', failure_message = ? WHERE run_id = ? AND case_id = 'ORD-2'",
+            (message, OWN),
+        )
+        conn.execute(
+            "INSERT INTO steps (run_id, case_id, variant_id, step_order, title, started_at,"
+            " status, screenshots) VALUES (?, 'ORD-2', 'small', 1,"
+            " 'Open the cart and check the total', '2026-11-10T10:15:00Z', 'failed', '[]')",
+            (OWN,),
+        )
+    with _serve(tmp_path, folders) as url:
+        _open_history(page, url, "Showing runs 1 to 1 of 1")
+        card = page.get_by_role("article").filter(
+            has=page.get_by_role("heading", name="The cart shows the right total")
+        )
+        expect(
+            card.get_by_text('Expected "Total 12", but the page showed "Total 10".')
+        ).to_be_visible()
+        expect(card.get_by_text("Failed at: Open the cart and check the total")).to_be_visible()
+        expect(card.get_by_text("Case ID: ORD-2, small")).to_be_hidden()
+        assert_accessible(page)
+
+        _tab_to(page, "Technical details")
+        page.keyboard.press("Enter")
+        expect(card.get_by_text("Case ID: ORD-2, small")).to_be_visible()
+        expect(card.locator("pre")).to_contain_text("Actual value: Total 10")
+        _check_wide_and_narrow(page)

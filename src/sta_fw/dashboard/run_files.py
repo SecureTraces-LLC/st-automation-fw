@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import tempfile
 import zipfile
 from collections import defaultdict
@@ -16,32 +15,14 @@ from pathlib import Path
 
 from sta_fw.dashboard.history_store import HistoryFileError, HistoryRun, report_manifest
 from sta_fw.database import check_database_files, connect_readonly
+from sta_fw.failure_reasons import failure_reason
 from sta_fw.files import check_unlinked_path, open_unlinked_file, unlinked_file
 from sta_fw.folders import Folders, safe_folder_name
 from sta_fw.publish import RUN_JSON_FILENAME
 from sta_fw.runs import current_machine, run_files_dir
 
-_TIMEOUT_MS_RE = re.compile(r"[Tt]imeout (\d+)ms")
-_CASE_TIMEOUT_RE = re.compile(r"Case timed out after ([^\n.]+)")
-_CONNECTION_MARKS = (
-    "net::ERR_",
-    "ECONNREFUSED",
-    "ConnectError",
-    "ConnectionRefusedError",
-    "Name or service not known",
-    "getaddrinfo failed",
-)
-NEEDS_A_PERSON = "Needs a person:"
-_MISSING_MARKS = ("element(s) not found", "waiting for get_by_", "waiting for locator")
-_DETAIL_LIMIT = 300
 _SCREENSHOT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _COPY_CHUNK = 1024 * 1024
-
-
-@dataclass(frozen=True)
-class FailureExplanation:
-    kind: str
-    sentence: str
 
 
 @dataclass(frozen=True)
@@ -50,98 +31,13 @@ class FailedCase:
     variant_id: str
     title: str
     status: str
-    explanation: FailureExplanation
-    detail: str
+    reason: str
+    # The title of the step that failed; empty when no step failed.
+    failed_step: str
+    message: str
     screenshots: tuple[str, ...]
     traces: tuple[str, ...]
     passed_on_retry: bool = False
-
-
-def _seconds(text: str) -> str:
-    match = _TIMEOUT_MS_RE.search(text)
-    if match is None:
-        return ""
-    seconds = int(match.group(1)) / 1000
-    shown = f"{seconds:g}"
-    return f" within {shown} second" + ("" if shown == "1" else "s")
-
-
-def explain_failure(message: str | None, phase: str | None, status: str) -> FailureExplanation:
-    """A short label and one plain sentence a tester who does not read code can act on.
-
-    The rules look for well-known Playwright and framework wording; anything else falls back to a
-    general sentence, and the original last error line is still shown beside it.
-    """
-    text = message or ""
-    if NEEDS_A_PERSON in text:
-        return FailureExplanation(
-            "Needed a person",
-            "A sign-in step needed a person (a code, a passkey or a captcha) and nobody could "
-            "finish it. Run the case again with the browser shown and finish that step yourself.",
-        )
-    if phase == "setup":
-        return FailureExplanation(
-            "Could not get ready",
-            "The case stopped while getting ready, before its own steps (for example while "
-            "signing in or preparing test data). Check Setup and the environment, then run it "
-            "again.",
-        )
-    if any(mark in text for mark in _CONNECTION_MARKS):
-        return FailureExplanation(
-            "Could not reach the site",
-            "The case could not connect to the site. Check that the site is up and that you "
-            "chose the right environment.",
-        )
-    if case_limit := _CASE_TIMEOUT_RE.search(text):
-        return FailureExplanation(
-            "Took too long",
-            f"The case did not finish within its time limit ({case_limit.group(1).strip()}) and "
-            "was stopped.",
-        )
-    if "TimeoutError" in text and ".goto" in text:
-        return FailureExplanation(
-            "Page too slow",
-            f"A page did not finish loading{_seconds(text)}. The site may be slow or down; "
-            "try again, and report it if it keeps happening.",
-        )
-    if any(mark in text for mark in _MISSING_MARKS) or "TimeoutError" in text:
-        return FailureExplanation(
-            "Not found on screen",
-            f"Something the case looks for did not appear on the screen{_seconds(text)}. "
-            "The screen may have changed, or the page did not finish loading.",
-        )
-    if "AssertionError" in text:
-        return FailureExplanation(
-            "Check failed",
-            "A check did not match what was expected. Open the screenshot to see what the "
-            "screen showed.",
-        )
-    if phase == "teardown":
-        return FailureExplanation(
-            "Clean-up failed",
-            "The case's steps finished, but tidying up afterwards failed.",
-        )
-    if status == "error":
-        return FailureExplanation(
-            "Unexpected error",
-            "The case stopped with an unexpected error. Share the run with a QA engineer.",
-        )
-    return FailureExplanation(
-        "Failed",
-        "The case did not pass. Open the screenshot or the run report for details.",
-    )
-
-
-def failure_detail(message: str | None) -> str:
-    """The last error line of a failure message, which names the error in its own words."""
-    if not message:
-        return ""
-    lines = [line.strip() for line in message.splitlines() if line.strip()]
-    errors = [line.removeprefix("E").strip() for line in lines if line.startswith("E ")]
-    candidates = [line for line in errors if line] or lines
-    error_lines = [line for line in candidates if "Error" in line or "error" in line]
-    chosen = (error_lines or candidates)[-1] if candidates else ""
-    return chosen[:_DETAIL_LIMIT]
 
 
 def is_on_this_computer(entry: HistoryRun) -> bool:
@@ -180,6 +76,14 @@ def read_failed_cases(
             " ORDER BY case_id, variant_id",
             (entry.run_id,),
         ).fetchall()
+        failed_steps: dict[tuple[str, str], str] = {}
+        if results:
+            for row in conn.execute(
+                "SELECT case_id, variant_id, title FROM steps WHERE run_id = ?"
+                " AND status = 'failed' ORDER BY case_id, variant_id, step_order",
+                (entry.run_id,),
+            ):
+                failed_steps.setdefault((row["case_id"], row["variant_id"]), row["title"])
         screenshots: dict[tuple[str, str], list[str]] = defaultdict(list)
         traces: dict[tuple[str, str], list[str]] = defaultdict(list)
         if local and results:
@@ -211,10 +115,9 @@ def read_failed_cases(
                 variant_id=row["variant_id"],
                 title=row["case_title"],
                 status=row["status"],
-                explanation=explain_failure(
-                    row["failure_message"], row["failure_phase"], row["status"]
-                ),
-                detail=failure_detail(row["failure_message"]),
+                reason=failure_reason(row["failure_message"], row["failure_phase"]),
+                failed_step=failed_steps.get(key, ""),
+                message=row["failure_message"] or "",
                 screenshots=tuple(dict.fromkeys(screenshots.get(key, ()))),
                 traces=tuple(dict.fromkeys(traces.get(key, ()))),
                 passed_on_retry=key in flaky,

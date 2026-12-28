@@ -1,0 +1,13 @@
+page = <Page url='http://127.0.0.1:58085/'>
+
+    def test_wrong_count(page):
+>       expect(page.locator(".item")).to_have_count(3, timeout=1500)
+E       AssertionError: Locator expected to have count '3'
+E       Actual value: 2 
+E       Call log:
+E         - Expect "to_have_count" locator(".item") with timeout 1500ms
+E         - waiting for locator(".item")
+E           14 × locator resolved to 2 elements
+E              - unexpected value "2"
+
+test_capture.py:46: AssertionError

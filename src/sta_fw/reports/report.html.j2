@@ -171,7 +171,15 @@
               <dd>{{ {'setup': 'While setting up', 'case': 'While running the case', 'teardown': 'While cleaning up'}[case.failure_phase] }}</dd>
               {% endif %}
             </dl>
-            {% if case.failure_message %}<p>Failure details</p><pre>{{ case.failure_message }}</pre>{% endif %}
+            {% if case.status in ('failed', 'error') %}
+            <p class="failure-reason">{{ failure_reason(case.failure_message, case.failure_phase) }}</p>
+            {% endif %}
+            {% if case.failure_message %}
+            <details>
+              <summary>Technical details</summary>
+              <p>Failure details</p><pre>{{ case.failure_message }}</pre>
+            </details>
+            {% endif %}
             {% if case.steps %}
             <h6>Case steps</h6>
             <ol>

@@ -1,0 +1,20 @@
+page = <Page url='http://127.0.0.1:58085/'>
+
+    def test_missing_item(page):
+>       expect(page.get_by_test_id("coupon")).to_be_visible(timeout=1500)
+E       AssertionError: Locator expected to be visible
+E       Actual value: None
+E       Error: element(s) not found 
+E       Call log:
+E         - Expect "to_be_visible" get_by_test_id("coupon") with timeout 1500ms
+E         - waiting for get_by_test_id("coupon")
+E       
+E       Aria snapshot:
+E       - paragraph: Total 10
+E       - textbox: old@example.test
+E       - list:
+E         - listitem: One
+E         - listitem: Two
+E       - button "Place order" [disabled]
+
+test_capture.py:49: AssertionError

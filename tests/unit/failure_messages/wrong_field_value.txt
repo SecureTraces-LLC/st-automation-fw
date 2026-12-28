@@ -1,0 +1,16 @@
+page = <Page url='http://127.0.0.1:58085/'>
+
+    def test_wrong_field_value(page):
+>       expect(page.get_by_test_id("email")).to_have_value("new@example.test", timeout=1500)
+E       AssertionError: Locator expected to have Value 'new@example.test'
+E       Actual value: old@example.test 
+E       Call log:
+E         - Expect "to_have_value" get_by_test_id("email") with timeout 1500ms
+E         - waiting for get_by_test_id("email")
+E           15 × locator resolved to <input data-testid="email" value="old@example.test"/>
+E              - unexpected value "old@example.test"
+E       
+E       Aria snapshot:
+E       - textbox: old@example.test
+
+test_capture.py:43: AssertionError

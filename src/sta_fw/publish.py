@@ -8,7 +8,7 @@ import sqlite3
 import stat
 import struct
 import zlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +31,7 @@ from sta_fw.database import (
     ensure_database,
     write_transaction,
 )
+from sta_fw.failure_reasons import failure_reason
 from sta_fw.files import (
     PathOutsideBaseError,
     check_unlinked_path,
@@ -44,7 +45,9 @@ from sta_fw.published_run import (
     ALLURE_REPORT_FILENAME,
     REPORT_FILENAME,
     PublishedFile,
+    PublishedResult,
     PublishedRun,
+    PublishedRunRow,
     insert_run_snapshot,
     read_run_snapshot,
     redact_path_text,
@@ -68,6 +71,7 @@ _REPORTS = Environment(
     loader=PackageLoader("sta_fw", "reports"),
     autoescape=select_autoescape(default=True),
 )
+_REPORTS.globals["failure_reason"] = failure_reason
 
 type PublishState = Literal["not published", "published", "already published", "conflict"]
 type IssueState = Literal["syncing", "damaged", "conflict"]
@@ -144,6 +148,14 @@ def _is_png(path: Path, *, base: Path) -> bool:
     return False
 
 
+def render_report(
+    project_name: str, run: PublishedRunRow, results: Sequence[PublishedResult]
+) -> str:
+    return _REPORTS.get_template("report.html.j2").render(
+        project=project_name, run=run, results=results
+    )
+
+
 def _stage_run(
     db_path: Path,
     project: Project,
@@ -180,9 +192,7 @@ def _stage_run(
 
         with closing(connect_readonly(db_path)) as conn:
             run, results = read_run_snapshot(conn, run_id, stage_screenshot)
-        report = _REPORTS.get_template("report.html.j2").render(
-            project=project_name, run=run, results=results
-        )
+        report = render_report(project_name, run, results)
         write_bytes_atomic(root / REPORT_FILENAME, report.encode("utf-8"))
         report_paths = [REPORT_FILENAME]
         run.allure_report_reason = None

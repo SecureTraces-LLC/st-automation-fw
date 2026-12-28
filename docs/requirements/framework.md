@@ -1087,10 +1087,19 @@ HTTP client to keep cookies from passing between apps or environments.
   size and hash while it is written, into the user's Downloads folder. A mismatch leaves no zip. Traces never go
   in. The zip's name holds the project, local start time, outcome, cases and environment (masked, cut to 60
   characters) and the run id's random ending.
-- "Why cases failed" lists each failed or errored case with a plain label and sentence (could not get ready,
-  could not reach the site, took too long, page too slow, not found on screen, check failed, clean-up failed),
-  the failure's last error line, and, for this computer's own runs, "Open screenshot" and "Open recording" for
-  that case. A case that passed in the automatic retry is marked "Likely flaky".
+- "Why cases failed" shows one card per failed or errored case: the case title, one plain sentence on why it
+  failed, "Failed at:" with the title of the step that failed (left out when no step failed) and, for this
+  computer's own runs, "See screenshot" and "Open browser recording". "Technical details" is closed at first
+  and holds the case ID and the full stored error, with local paths hidden. A case that passed in the automatic
+  retry is marked "Likely flaky".
+- The sentence comes from `sta_fw.failure_reasons`, a table of rules where the first match wins. A rule uses only
+  wording the error itself proves: a person's sign-in hand-over and how it ended, a failure while getting ready,
+  a site that could not be reached, the case's time limit, a page that did not load in time, the expected and the
+  shown value of a check, an item that was not on the page, a button or field that was switched off, and a
+  failure while cleaning up. Anything else gets "This test failed, and we could not tell why." The note that a
+  step screenshot could not be taken is ignored. The run report shows the same sentence above "Failure details",
+  which sits in a closed "Technical details" section; the report works it out when it is written, so `run.json`
+  carries no extra field.
 - Import problems carry a plain next step ahead of their stored reason.
 - Clean up takes a scope and date in the machine's time zone. The cutoff is local midnight at the start of
   that date, expressed as a UTC instant. See [Clean up](#clean-up) for the API's cutoff options.

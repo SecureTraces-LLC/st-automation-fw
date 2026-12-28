@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import html
 import json
 import platform
+import re
 import zipfile
 from contextlib import closing
 from dataclasses import replace
@@ -12,17 +14,17 @@ import pytest
 
 from sta_fw.dashboard.history_store import HistoryFileError, HistoryRun, read_history
 from sta_fw.dashboard.run_files import (
-    explain_failure,
-    failure_detail,
     read_failed_cases,
     readable_run_name,
     resolve_screenshot,
     run_folder,
     share_run,
 )
-from sta_fw.database import connect_database, database_path, ensure_database
+from sta_fw.database import connect_database, connect_readonly, database_path, ensure_database
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.folders import Folders, downloads_folder
+from sta_fw.publish import render_report
+from sta_fw.published_run import read_run_snapshot
 from sta_fw.runs import run_files_dir
 
 from .test_dashboard_history_store import OWN, RESULTS, TEAM, _accept_manifest, _write, seed_run
@@ -86,44 +88,6 @@ def _runs(history_db: Path) -> tuple[HistoryRun, HistoryRun]:
     return team, own
 
 
-@pytest.mark.parametrize(
-    ("message", "phase", "status", "kind"),
-    [
-        (GOTO_TIMEOUT, "case", "failed", "Page too slow"),
-        (MISSING, "case", "failed", "Not found on screen"),
-        ("E   AssertionError: assert 3 == 4", "case", "failed", "Check failed"),
-        ("E   playwright Error: net::ERR_NAME_NOT_RESOLVED", "case", "error", "Could not reach"),
-        ("CaseTimedOut: Case timed out after 90s", "case", "error", "Took too long"),
-        ("E   KeyError: 'token'", "setup", "error", "Could not get ready"),
-        ("Needs a person: Signing in did not finish within 20s", "setup", "failed", "Needed a"),
-        ("E   KeyError: 'token'", "teardown", "error", "Clean-up failed"),
-        ("E   KeyError: 'token'", "case", "error", "Unexpected error"),
-        (None, None, "failed", "Failed"),
-    ],
-)
-def test_failures_are_explained_in_plain_words(
-    message: str | None, phase: str | None, status: str, kind: str
-) -> None:
-    explanation = explain_failure(message, phase, status)
-    assert explanation.kind.startswith(kind)
-    assert "Error" not in explanation.sentence
-
-
-def test_page_timeouts_name_the_wait_in_seconds() -> None:
-    assert "within 10 seconds" in explain_failure(GOTO_TIMEOUT, "case", "failed").sentence
-    assert "within 5 seconds" in explain_failure(MISSING, "case", "failed").sentence
-
-
-def test_failure_detail_is_the_last_error_line() -> None:
-    assert failure_detail(GOTO_TIMEOUT) == (
-        "playwright._impl._errors.TimeoutError: Page.goto: Timeout 10000ms exceeded."
-    )
-    assert failure_detail(MISSING) == "Error: element(s) not found"
-    assert failure_detail("plain words only") == "plain words only"
-    assert failure_detail(None) == ""
-    assert len(failure_detail("E   Error: " + "x" * 1000)) == 300
-
-
 def test_failed_cases_carry_evidence_only_for_runs_made_here(history_db: Path) -> None:
     team, own = _runs(history_db)
     own_cases = read_failed_cases(history_db, own)
@@ -133,13 +97,28 @@ def test_failed_cases_carry_evidence_only_for_runs_made_here(history_db: Path) -
         ("ORD-2", "small"),
     ]
     cart = own_cases[2]
-    assert cart.explanation.kind == "Page too slow"
+    assert cart.reason == "The page did not finish loading within 10 seconds."
+    assert cart.failed_step == "Open cart"
     assert cart.screenshots == (SHOT,)
     assert cart.traces == ("traces/cart.zip",)
 
     (imported,) = read_failed_cases(history_db, team)
-    assert imported.explanation.kind == "Not found on screen"
+    assert imported.reason == "Something the test looks for was not on the page."
+    assert imported.failed_step == ""
     assert (imported.screenshots, imported.traces) == ((), ())
+
+
+def test_history_and_the_run_report_give_the_same_reason(history_db: Path) -> None:
+    _, own = _runs(history_db)
+    cases = read_failed_cases(history_db, own)
+    with closing(connect_readonly(history_db)) as conn:
+        run, results = read_run_snapshot(conn, OWN, lambda _reference: None)
+    report = render_report("Shop", run, results)
+
+    reasons = re.findall(r'<p class="failure-reason">(.*?)</p>', report)
+    assert reasons == [html.escape(case.reason, quote=True) for case in cases]
+    assert "The page did not finish loading within 10 seconds." in reasons
+    assert report.count("<summary>Technical details</summary>") == 1
 
 
 def test_screenshot_resolves_inside_the_run_and_refuses_anything_else(

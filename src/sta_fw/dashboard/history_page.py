@@ -352,13 +352,11 @@ class _HistoryPage:
                 self.render_failed_cases(view, entry, failed)
             if entry.traces:
                 with ui.element("details").classes("w-full"):
-                    TextTag("summary", "Saved browser recordings (traces)").classes(
-                        "cursor-pointer py-1"
-                    )
+                    TextTag("summary", "Saved browser recordings").classes("cursor-pointer py-1")
                     with ui.column().classes("gap-2 w-full min-w-0"):
                         for trace in entry.traces:
                             self.file_button(
-                                f"Open recording {Path(trace).name}",
+                                f"Open browser recording {Path(trace).name}",
                                 entry,
                                 partial(resolve_trace, view.folders, entry, trace),
                             ).classes("max-w-full sta-mono")
@@ -383,52 +381,54 @@ class _HistoryPage:
     def render_failed_cases(
         self, view: _HistoryView, entry: HistoryRun, cases: tuple[FailedCase, ...]
     ) -> None:
-        mask = view.masker.mask_whole
-        local = is_on_this_computer(entry)
-        with ui.element("details").classes("w-full"):
+        with ui.element("details").classes("w-full").props("open"):
             TextTag("summary", f"Why cases failed ({len(cases)})").classes("cursor-pointer py-1")
             with ui.column().classes("gap-3 w-full min-w-0"):
-                if not local:
+                if not is_on_this_computer(entry):
                     ui.label(
-                        "Screenshots and recordings stay on the computer that ran the cases. "
-                        "Open the run report to see the shared screenshots."
+                        "Screenshots and browser recordings stay on the computer that ran the "
+                        "tests. Open the run report to see the shared screenshots."
                     ).classes("sta-detail")
                 for case in cases:
-                    with ui.column().classes("gap-1 w-full min-w-0"):
-                        name = f"{case.title} ({case.case_id})"
-                        if case.variant_id:
-                            name += f", {case.variant_id}"
-                        ui.label(mask(name)).classes("font-semibold break-words")
-                        ui.label(f"{case.explanation.kind}: {case.explanation.sentence}").classes(
-                            "break-words"
+                    self.render_failed_case(view, entry, case)
+
+    def render_failed_case(self, view: _HistoryView, entry: HistoryRun, case: FailedCase) -> None:
+        mask = view.masker.mask_whole
+        with ui.element("article").classes("sta-case-card"):
+            TextTag("h5", mask(case.title)).classes("font-semibold break-words")
+            ui.label(mask(case.reason)).classes("break-words")
+            if case.failed_step:
+                ui.label(f"Failed at: {mask(case.failed_step)}").classes("break-words")
+            if case.passed_on_retry:
+                ui.label(
+                    "Likely flaky: it passed when it ran again automatically. "
+                    "Tell a QA engineer if it keeps happening."
+                ).classes("font-semibold break-words")
+            if case.screenshots or case.traces:
+                with ui.row().classes("items-center gap-2"):
+                    several = len(case.screenshots) > 1
+                    for number, shot in enumerate(case.screenshots, start=1):
+                        self.file_button(
+                            f"See screenshot {number}" if several else "See screenshot",
+                            entry,
+                            partial(resolve_screenshot, view.folders, entry, case, shot),
+                            context=case.case_id,
                         )
-                        if case.passed_on_retry:
-                            ui.label(
-                                "Likely flaky: it passed when it ran again automatically. "
-                                "Tell a QA engineer if it keeps happening."
-                            ).classes("font-semibold break-words")
-                        if case.detail:
-                            ui.label(f"Error: {hide_paths(view.masker, case.detail)}").classes(
-                                "sta-mono sta-detail break-words"
-                            )
-                        if case.screenshots or case.traces:
-                            with ui.row().classes("items-center gap-2"):
-                                for number, shot in enumerate(case.screenshots, start=1):
-                                    self.file_button(
-                                        f"Open screenshot {number}",
-                                        entry,
-                                        partial(
-                                            resolve_screenshot, view.folders, entry, case, shot
-                                        ),
-                                        context=case.case_id,
-                                    )
-                                for trace in case.traces:
-                                    self.file_button(
-                                        "Open recording",
-                                        entry,
-                                        partial(resolve_trace, view.folders, entry, trace),
-                                        context=case.case_id,
-                                    )
+                    for trace in case.traces:
+                        self.file_button(
+                            "Open browser recording",
+                            entry,
+                            partial(resolve_trace, view.folders, entry, trace),
+                            context=case.case_id,
+                        )
+            with ui.element("details").classes("w-full min-w-0"):
+                TextTag("summary", "Technical details").classes("cursor-pointer py-1")
+                case_name = case.case_id + (f", {case.variant_id}" if case.variant_id else "")
+                ui.label(f"Case ID: {mask(case_name)}").classes("sta-detail break-words")
+                if case.message:
+                    TextTag("pre", hide_paths(view.masker, case.message)).classes(
+                        "sta-detail whitespace-pre-wrap break-words"
+                    )
 
     async def open_run_folder(self, folders: Folders, entry: HistoryRun) -> None:
         try:

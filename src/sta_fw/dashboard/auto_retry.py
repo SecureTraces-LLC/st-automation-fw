@@ -14,7 +14,6 @@ from threading import Lock
 
 from sta_fw.dashboard.catalogue_store import load_cases_snapshot
 from sta_fw.dashboard.history_store import select_failed
-from sta_fw.dashboard.run_files import NEEDS_A_PERSON
 from sta_fw.database import check_database_files, connect_readonly
 from sta_fw.runner import RunRequest
 
@@ -56,13 +55,16 @@ def plan_retry(request: RunRequest, run_id: str, db_path: Path) -> RunRequest | 
     return replace(request, selection=pairs, label=retry_label(run_id))
 
 
+_NEEDS_A_PERSON = "Needs a person:"
+
+
 def _needed_a_person(db_path: Path, run_id: str) -> frozenset[tuple[str, str]]:
     # Such a case fails again the same way until someone is there to finish the step.
     with closing(connect_readonly(db_path)) as conn:
         rows = conn.execute(
             "SELECT case_id, variant_id FROM results WHERE run_id = ?"
             " AND instr(failure_message, ?) > 0",
-            (run_id, NEEDS_A_PERSON),
+            (run_id, _NEEDS_A_PERSON),
         ).fetchall()
     return frozenset((row["case_id"], row["variant_id"]) for row in rows)
 

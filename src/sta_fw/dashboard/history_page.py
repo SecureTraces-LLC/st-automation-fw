@@ -368,13 +368,11 @@ class _HistoryPage:
         if not shared and not is_on_this_computer(entry):
             return
         with ui.row().classes("items-center gap-2"):
-            for label, action in (
-                ("Open run folder", self.open_run_folder),
-                ("Copy folder path", self.copy_run_folder),
-            ):
-                button = ui.button(label, on_click=partial(action, view.folders, entry))
-                button.props("outline")
-                button.props["aria-label"] = f"{label} ({entry.run_id})"
+            button = ui.button(
+                "Open run folder", on_click=partial(self.open_run_folder, view.folders, entry)
+            )
+            button.props("outline")
+            button.props["aria-label"] = f"Open run folder ({entry.run_id})"
             if entry.publish_state != "files removed" and not (
                 entry.publish_state == "published" and entry.publication_issue
             ):
@@ -433,34 +431,20 @@ class _HistoryPage:
                                     )
 
     async def open_run_folder(self, folders: Folders, entry: HistoryRun) -> None:
-        def open_from_disk() -> None:
-            self.folder_opener(run_folder(folders, entry))
-
         try:
-            await run.io_bound(open_from_disk)
+            folder = await run.io_bound(run_folder, folders, entry)
         except FileNotFoundError:
             self.set_status("Could not find this run's folder. Refresh history and try again.")
-        except PathOutsideBaseError, HistoryFileError, ValueError:
+            return
+        except PathOutsideBaseError, HistoryFileError, ValueError, OSError:
             self.set_status("This run's folder is not available on this computer.")
+            return
+        try:
+            await run.io_bound(self.folder_opener, folder)
         except OSError:
-            self.set_status(
-                "Could not open the folder. Use Copy folder path and paste it into "
-                "File Explorer instead."
-            )
+            self.set_status(f"Could not open the folder. You can find it here: {folder}")
         else:
             self.set_status("Opened the run folder in a new window.")
-
-    async def copy_run_folder(self, folders: Folders, entry: HistoryRun) -> None:
-        try:
-            path = await run.io_bound(run_folder, folders, entry)
-        except FileNotFoundError:
-            self.set_status("Could not find this run's folder. Refresh history and try again.")
-            return
-        except OSError, ValueError:
-            self.set_status("This run's folder is not available on this computer.")
-            return
-        ui.clipboard.write(str(path))
-        self.set_status("Copied the run folder's path. Paste it into File Explorer or a message.")
 
     async def share(self, view: _HistoryView, entry: HistoryRun) -> None:
         if self.busy:

@@ -921,14 +921,6 @@ deletion or restore a run folder from an interrupted cleanup.
   `sta-fw run` run, or pytest with `--record`)
   [waits for a person](#sign-ins-that-need-a-person). It names the case, app and blocker, shows the screenshot and
   offers "Continue" and "Fail this case". The browser tab title starts with "Waiting for you - " meanwhile.
-- The dashboard notes the framework's files and the project's `uv.lock` when it starts. When they change while it
-  is open (an update pulled into an editable install), every page shows "The test framework was updated while the
-  dashboard was open…" and Start run refuses new runs until the dashboard is started again, so no run mixes old
-  and new code.
-- A second start for the same project asks the running dashboard to confirm itself (a token in a per-user
-  instance file under the local app data folder, answered on `/sta-fw/instance`). If it runs the same code, the
-  start opens it in the browser and exits. If it runs older code, the start says to close it first and exits
-  with code 1.
 - A page that cannot use the work folder shows `The work folder cannot be used: <reasons>`. If it cannot read
   the history, it shows "Could not read the run history on this computer. Check Setup and try again."
   A database file with a second name or a link counts as a work folder problem, so History and Insights never
@@ -965,15 +957,7 @@ the [launcher](#launchers) that started it and closes; the launcher then starts 
 ### Setup checks
 
 Setup shows the output and work folders. "Open output folder" and "Open work folder" open only existing folders.
-For a folder that does not exist yet, Setup offers "Create folder", which creates it with its parents and opens it.
-"Copy path" copies the folder's path. If the platform's file manager is unavailable, Setup shows "Could not open
-the folder. Try opening the path shown above."
-
-"Choose folder…" browses this computer's folders inside the page (the browser cannot hand a local path to the
-dashboard) and saves the choice as `STA_FW_OUTPUT_FOLDER` in the project's `.env`, so it applies to this computer
-only. A computer-wide `STA_FW_OUTPUT_FOLDER` wins over it, and Setup says so. Network paths are refused, as on
-Switch project. The work folder has no such chooser: it holds the history database, and moving it while the
-dashboard is open would start an empty history there.
+If the platform's file manager is unavailable, Setup shows "Could not open the folder. Try opening the path shown above."
 
 "Passwords and keys" lists every secret the environments declare, where its value comes from (not set, saved on
 this computer, or set by the computer's settings), and a hidden input to save or replace it in `.env`. A value is
@@ -1087,8 +1071,8 @@ HTTP client to keep cookies from passing between apps or environments.
   A `path-variant-<n>` ID from a published run matches a current variant only when exactly one variant of that
   case would get that placeholder; otherwise it is listed as missing. The page keeps showing the placeholder.
   The checks run off the event loop, and the button waits for them.
-- Each run offers "Open run folder" and "Copy folder path": the shared folder of a published run, else the local
-  folder of a run made on this computer.
+- Each run offers "Open run folder": the shared folder of a published run, else the local folder of a run made on
+  this computer. If the file manager cannot open it, History shows the folder's path.
 - "Share this run" zips the run's `run.json` and the files its manifest lists, each checked against the manifest's
   size and hash while it is written, into the user's Downloads folder. A mismatch leaves no zip. Traces never go
   in. The zip's name holds the project, local start time, outcome, cases and environment (masked, cut to 60
@@ -1266,7 +1250,7 @@ framework end to end against the current code.
 from the selected environment's `secrets:` so it can mask every value a case reads. `UndeclaredSecretError`
 names the variable and environment file. See [Security](security.md).
 
-`write_dotenv_values` (used by Setup's "Passwords and keys" and "Choose folder…") sets variables in the project's
+`write_dotenv_values` (used by Setup's "Passwords and keys") sets variables in the project's
 `.env`: a name already present is replaced where it stands and its repeats dropped, a new name is added at the
 end, and other lines stay as written. Values are single-quoted so python-dotenv reads them back exactly; a
 multi-line value, an invalid name or a `.env` that is a link is refused. The file is replaced in one step.
@@ -1313,7 +1297,7 @@ Tests marked `windows` exercise Windows-only APIs and skip on other platforms.
 | Saved sign-ins opt-in per app | A case that tests the sign-in page itself must start signed out |
 | Automatic retry as a separate run | A retry inside the same pytest session would overwrite the first attempt's steps, screenshots and traces. A run of its own keeps both attempts and reuses "Run failed cases again" |
 | Readable names on shared zips, not on run folders | The run id keys the database, run.json and every synced copy; renaming folders would break import |
-| Passwords and output folder saved to `.env` | `.env` is per computer and ignored by git, so a tester's values never reach the shared project files |
+| Passwords saved to `.env` | `.env` is per computer and ignored by git, so a tester's values never reach the shared project files |
 | Optional Allure export | Gives teams a second report. `allure-pytest` would record cases twice and can attach unmasked output and logs |
 
 Playwright also records debugging traces and includes an API request client. Selenium is an option only for a site

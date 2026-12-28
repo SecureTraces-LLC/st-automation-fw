@@ -30,7 +30,6 @@ from sta_fw.dashboard.catalogue_store import (
 from sta_fw.dashboard.display import display_masker, hide_paths
 from sta_fw.dashboard.run_store import RUNS
 from sta_fw.dashboard.sources import load_page_sources
-from sta_fw.dashboard.upgrade_guard import UPDATE_WATCH, UPDATED_MESSAGE
 from sta_fw.dashboard.widgets import (
     heading,
     labelled_number,
@@ -77,7 +76,7 @@ async def _release_finished_run(run_id: str) -> None:
 async def _retry_failed_when_done(run_id: str, request: RunRequest) -> None:
     """Once the run has ended, start one run of the cases that failed in it."""
     await _release_finished_run(run_id)
-    if RUNS.closing or UPDATE_WATCH.changed():
+    if RUNS.closing:
         return
     try:
         sources = await run.io_bound(load_page_sources, request.project_root)
@@ -394,9 +393,6 @@ class RunSummaryPanel:
 
     async def start(self) -> None:
         if self.starting or self.start_button.is_deleted:
-            return
-        if UPDATE_WATCH.changed():
-            self.status.set_text(f"The run did not start. {UPDATED_MESSAGE}")
             return
         summary = self.checked_summary
         if summary is None or summary.blocked or summary.parallel_limit is None:

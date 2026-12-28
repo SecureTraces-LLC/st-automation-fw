@@ -9,10 +9,9 @@ import pytest
 from dotenv import dotenv_values
 
 from sta_fw.config import ConfigError, load_project
-from sta_fw.dashboard import auto_retry, upgrade_guard
+from sta_fw.dashboard import auto_retry
 from sta_fw.dashboard.auto_retry import flaky_cases, is_retry_label, plan_retry, retry_label
 from sta_fw.dashboard.setup_editors import secret_rows
-from sta_fw.dashboard.upgrade_guard import RunningDashboard, UpdateWatch, code_fingerprint
 from sta_fw.database import connect_database, database_path, ensure_database
 from sta_fw.runner import RunRequest
 from sta_fw.secrets import write_dotenv_values
@@ -145,67 +144,3 @@ def test_cases_that_pass_on_the_retry_are_flaky(retry_db: Path) -> None:
         results=(("ORD-1", "", "passed"), ("ORD-2", "small", "failed")),
     )
     assert flaky_cases(retry_db, OWN) == frozenset({("ORD-1", "")})
-
-
-def test_fingerprint_changes_when_a_framework_file_changes(tmp_path: Path) -> None:
-    package = tmp_path / "pkg"
-    package.mkdir()
-    module = package / "mod.py"
-    module.write_text("x = 1\n", encoding="utf-8")
-    (package / "notes.txt").write_text("ignored", encoding="utf-8")
-    lock = tmp_path / "uv.lock"
-    before = code_fingerprint(package, (lock,))
-    (package / "notes.txt").write_text("still ignored", encoding="utf-8")
-    assert code_fingerprint(package, (lock,)) == before
-    module.write_text("x = 22\n", encoding="utf-8")
-    after_code = code_fingerprint(package, (lock,))
-    assert after_code != before
-    lock.write_text("lock", encoding="utf-8")
-    assert code_fingerprint(package, (lock,)) != after_code
-
-
-def test_update_watch_reports_a_change_and_keeps_reporting_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    prints = iter(["a", "b", "a"])
-    monkeypatch.setattr(upgrade_guard, "_project_fingerprint", lambda _root: next(prints))
-    monkeypatch.setattr(upgrade_guard, "_CHECK_EVERY_S", 0.0)
-    watch = UpdateWatch()
-    assert not watch.changed()
-    watch.start(tmp_path)
-    assert watch.changed()
-    assert watch.changed()
-
-
-def test_a_second_start_opens_the_running_dashboard_or_explains_an_old_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(upgrade_guard, "_project_fingerprint", lambda _root: "new")
-    monkeypatch.setattr(upgrade_guard, "find_running", lambda _root: None)
-    assert upgrade_guard.start_problem(tmp_path) == (None, None)
-
-    same = RunningDashboard(8123, "new")
-    monkeypatch.setattr(upgrade_guard, "find_running", lambda _root: same)
-    assert upgrade_guard.start_problem(tmp_path) == (same, None)
-
-    old = RunningDashboard(8123, "old")
-    monkeypatch.setattr(upgrade_guard, "find_running", lambda _root: old)
-    running, problem = upgrade_guard.start_problem(tmp_path)
-    assert running == old
-    assert problem is not None
-    assert "http://127.0.0.1:8123/" in problem
-    assert "Close that dashboard" in problem
-
-
-def test_an_instance_file_without_a_live_dashboard_is_ignored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(upgrade_guard, "instance_file", lambda _root: tmp_path / "i.json")
-    assert upgrade_guard.find_running(tmp_path) is None
-    token = upgrade_guard.record_instance(tmp_path, 1, "print")
-    assert (tmp_path / "i.json").is_file()
-    assert upgrade_guard.find_running(tmp_path) is None
-    upgrade_guard.forget_instance(tmp_path, "someone else's")
-    assert (tmp_path / "i.json").is_file()
-    upgrade_guard.forget_instance(tmp_path, token)
-    assert not (tmp_path / "i.json").exists()

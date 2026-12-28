@@ -182,12 +182,12 @@ def test_run_folder_prefers_the_shared_folder_and_falls_back_to_this_computer(
 
 def test_readable_run_name_is_safe_masked_and_unique() -> None:
     entry = HistoryRun(
-        run_id="20261221T082443Z_Aryan_tklh0j",
+        run_id="20261221T082443Z_TEAM-PC_tklh0j",
         started_at=datetime(2026, 12, 21, 8, 24, tzinfo=UTC),
         state="failed",
         selection="Smoke: cart",
         environment="staging-SECRET",
-        machine="Aryan",
+        machine="TEAM-PC",
         source="own",
         counts=(),
         publish_state="published",

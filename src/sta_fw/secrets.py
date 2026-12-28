@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import io
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -157,6 +158,10 @@ def _dotenv_quoted(value: str) -> str:
     return "'" + value.replace(BACKSLASH, BACKSLASH * 2).replace("'", BACKSLASH + "'") + "'"
 
 
+class MultiLineValueError(ConfigError):
+    """A variable's saved value spans several lines, so it cannot be replaced line by line."""
+
+
 def write_dotenv_values(project_root: Path, updates: Mapping[str, str]) -> None:
     """Set variables in the project's `.env`, keeping every other line as it was.
 
@@ -178,11 +183,18 @@ def write_dotenv_values(project_root: Path, updates: Mapping[str, str]) -> None:
         if is_link_or_reparse(info):
             raise ConfigError(".env: is a link; edit the file it points to by hand")
         try:
-            lines = (
-                read_bytes_bounded(path, max_bytes=_DOTENV_MAX_BYTES).decode("utf-8").splitlines()
-            )
+            text = read_bytes_bounded(path, max_bytes=_DOTENV_MAX_BYTES).decode("utf-8")
         except UnicodeDecodeError:
             raise ConfigError(".env: not UTF-8 text (save it as UTF-8)") from None
+        # Lines are replaced one at a time, so the rest of a quoted value that runs over several
+        # lines would stay behind in the file.
+        current = dotenv_values(stream=io.StringIO(text), interpolate=False)
+        for name in updates:
+            if "\n" in (current.get(name) or ""):
+                raise MultiLineValueError(
+                    f"{name}: the saved value spans several lines, so it cannot be replaced here"
+                )
+        lines = text.splitlines()
     written: set[str] = set()
     kept: list[str] = []
     for line in lines:

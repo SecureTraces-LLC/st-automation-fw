@@ -53,6 +53,17 @@ def test_writing_refuses_bad_names_and_multi_line_values_without_echoing_them(
     assert not (tmp_path / ".env").exists()
 
 
+def test_writing_refuses_to_replace_a_value_that_spans_several_lines(tmp_path: Path) -> None:
+    before = 'OTHER=1\nSHOP_PASSWORD="first-part\nsecret-second-part"\nLAST=2\n'
+    (tmp_path / ".env").write_text(before, encoding="utf-8")
+    with pytest.raises(ConfigError) as caught:
+        write_dotenv_values(tmp_path, {"SHOP_PASSWORD": "new"})
+    assert "SHOP_PASSWORD" in str(caught.value)
+    assert "secret-second-part" not in str(caught.value)
+    assert "first-part" not in str(caught.value)
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == before
+
+
 def test_secret_rows_follow_the_run_precedence(tmp_path: Path) -> None:
     (tmp_path / "apps/shop").mkdir(parents=True)
     (tmp_path / "environments").mkdir()

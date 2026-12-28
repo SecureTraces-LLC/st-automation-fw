@@ -145,11 +145,14 @@ def labelled_text(
         text_input.props.update(
             {
                 "type": "password" if secret else "text",
-                "value": value,
                 "spellcheck": "false",
                 "autocomplete": "new-password" if secret else "off",
             }
         )
+        # A secret box holds no value on the server: any later update of the page would put that
+        # value back into the box and wipe what the person has typed since.
+        if not secret:
+            text_input.props["value"] = value
     _emit_value(text_input, on_change, event="input")
     return text_input
 

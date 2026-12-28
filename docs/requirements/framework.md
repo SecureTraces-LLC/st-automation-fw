@@ -959,10 +959,20 @@ the [launcher](#launchers) that started it and closes; the launcher then starts 
 Setup shows the output and work folders. "Open output folder" and "Open work folder" open only existing folders.
 If the platform's file manager is unavailable, Setup shows "Could not open the folder. Try opening the path shown above."
 
-"Passwords and keys" lists every secret the environments declare, where its value comes from (not set, saved on
-this computer, or set by the computer's settings), and a hidden input to save or replace it in `.env`. A value is
-never shown, sent back to the page or logged; the input is cleared after each save. See
-[Secrets](#secrets).
+"Passwords and keys" lists every secret the environments declare, with one row each:
+
+| State | The row shows |
+|---|---|
+| Not set | An empty hidden input, "Not set", and Save |
+| Saved in this project's `.env` | Eight dots, "Saved", and Change |
+| After Change | An empty hidden input with Save and Cancel; Cancel keeps the saved value |
+| Set by the computer's own settings | Eight dots and "Set by this computer's settings", no button |
+
+The dots are always eight and are display text, not an input value; a saved value is never read back, sent to
+the page or logged. Saving updates only its own row, and neither a save nor "Check again" clears a box someone is
+typing in: the hidden inputs hold no value on the server, so a later page update cannot reset them. A value whose
+saved form spans several lines is refused, naming the variable, because replacing it line by line would leave part
+of the old value in `.env`. See [Secrets](#secrets).
 
 Checks run off the event loop when the page opens and on "Check again". Failures show what to do. Bad or
 unreadable configuration appears as a failed "Project settings" check.
@@ -1253,7 +1263,8 @@ names the variable and environment file. See [Security](security.md).
 `write_dotenv_values` (used by Setup's "Passwords and keys") sets variables in the project's
 `.env`: a name already present is replaced where it stands and its repeats dropped, a new name is added at the
 end, and other lines stay as written. Values are single-quoted so python-dotenv reads them back exactly; a
-multi-line value, an invalid name or a `.env` that is a link is refused. The file is replaced in one step.
+multi-line value, a name whose saved value spans several lines, an invalid name or a `.env` that is a link is
+refused. The file is replaced in one step.
 
 ## Accessibility
 

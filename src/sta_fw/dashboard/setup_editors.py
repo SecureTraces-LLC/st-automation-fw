@@ -9,15 +9,14 @@ from __future__ import annotations
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 from nicegui import run, ui
 
 from sta_fw.config import ConfigError, Project
 from sta_fw.dashboard.sources import load_configuration
-from sta_fw.dashboard.widgets import heading, labelled_text, set_input_value
-from sta_fw.secrets import read_dotenv, write_dotenv_values
+from sta_fw.dashboard.widgets import focus, heading, labelled_text
+from sta_fw.secrets import MultiLineValueError, read_dotenv, write_dotenv_values
 
 type Saved = Callable[[], Awaitable[None]]
 type Report = Callable[[str], None]
@@ -64,25 +63,22 @@ def _load_secret_rows(project_root: Path) -> tuple[SecretRow, ...] | str:
         return str(exc)
 
 
-_SOURCE_TEXT = {
-    "missing": "Not set",
-    "saved": "Saved on this computer",
-    "computer": "Set by this computer's settings; change it there",
-}
+# Always the same number of dots, so the page never hints at a value's length.
+_HIDDEN_VALUE = "\u2022" * 8
 
 
 class PasswordsPanel:
     """Enter the passwords and keys the environments need, without opening `.env` by hand.
 
-    A typed value goes straight to `.env` and is never shown or sent back to the page.
+    A typed value goes straight to `.env`; a saved value is never read back or sent to the page.
+    Each row changes on its own, so saving or checking again never clears a box being typed in.
     """
 
     def __init__(self, project_root: Path, on_saved: Saved, report: Report) -> None:
         self.project_root = project_root
         self.on_saved = on_saved
         self.report = report
-        self.typed: dict[str, str] = {}
-        self.inputs: dict[str, ui.element] = {}
+        self.views: dict[str, _SecretRowView] = {}
 
     def build(self) -> None:
         with ui.element("section").classes("sta-panel w-full") as self.section:
@@ -99,51 +95,120 @@ class PasswordsPanel:
         rows = await run.io_bound(_load_secret_rows, self.project_root)
         if self.section.is_deleted:
             return
-        self.rows.clear()
-        self.inputs.clear()
-        self.typed.clear()
         if isinstance(rows, str) or not rows:
+            self.rows.clear()
+            self.views.clear()
             self.section.set_visibility(False)
             return
-        with self.rows:
+        if tuple(self.views) != tuple(row.name for row in rows):
+            self.rows.clear()
+            self.views.clear()
+            with self.rows:
+                for row in rows:
+                    self.views[row.name] = _SecretRowView(self, row)
+        else:
             for row in rows:
-                self.render_row(row)
+                self.views[row.name].update(row)
         self.section.set_visibility(True)
 
-    def render_row(self, row: SecretRow) -> None:
-        with ui.row().classes("items-end gap-3 w-full"):
-            used_in = ", ".join(row.environments)
-            label = f"{row.name} (used in {used_in}). {_SOURCE_TEXT[row.source]}"
-            if row.source == "computer":
-                ui.label(label).classes("break-words")
-                return
-            self.inputs[row.name] = labelled_text(
-                label,
-                value="",
-                on_change=partial(self.typed.__setitem__, row.name),
-                secret=True,
-            )
-            action = "Replace" if row.source == "saved" else "Save"
-            button = ui.button(action, on_click=partial(self.save, row.name)).props("outline")
-            button.props["aria-label"] = f"{action} {row.name}"
 
-    async def save(self, name: str) -> None:
-        value = self.typed.get(name, "")
+class _SecretRowView:
+    def __init__(self, panel: PasswordsPanel, row: SecretRow) -> None:
+        self.panel = panel
+        self.row = row
+        self.typed = ""
+        self.changing = False
+        self.box: ui.element | None = None
+        self.container = ui.row().classes("items-end gap-3 w-full")
+        self.render()
+
+    @property
+    def is_typing(self) -> bool:
+        return self.box is not None and (self.changing or bool(self.typed))
+
+    def update(self, row: SecretRow) -> None:
+        """Shows where the value comes from now, unless someone is typing a new one."""
+        if row == self.row or self.is_typing:
+            self.row = row
+            return
+        self.row = row
+        self.render()
+
+    def render(self, *, focus_on: str | None = None) -> None:
+        row = self.row
+        name = row.name
+        self.container.clear()
+        self.box = None
+        target: ui.element | None = None
+        used_in = ", ".join(row.environments)
+        with self.container:
+            if row.source == "computer" or (row.source == "saved" and not self.changing):
+                with ui.element("div").classes("sta-field"):
+                    ui.label(f"{name} (used in {used_in})")
+                    with ui.row().classes("items-center gap-3"):
+                        ui.label(_HIDDEN_VALUE).classes("sta-mono").props('aria-hidden="true"')
+                        if row.source == "computer":
+                            ui.label("Set by this computer's settings")
+                        else:
+                            ui.label("Saved")
+                if row.source == "saved":
+                    target = self.button("Change", f"Change {name}", self.change)
+            else:
+                state = "Not set" if row.source == "missing" else "Type a new value"
+                self.typed = ""
+                self.box = labelled_text(
+                    f"{name} (used in {used_in}). {state}",
+                    value="",
+                    on_change=self.typed_value,
+                    secret=True,
+                )
+                self.button("Save", f"Save {name}", self.save)
+                if self.changing:
+                    self.button("Cancel", f"Cancel changing {name}", self.cancel)
+                target = self.box
+        if focus_on is not None and target is not None:
+            focus(target)
+
+    def button(self, text: str, label: str, action: Callable[[], object]) -> ui.button:
+        button = ui.button(text, on_click=action).props("outline")
+        button.props["aria-label"] = label
+        return button
+
+    def typed_value(self, value: str) -> None:
+        self.typed = value
+
+    def change(self) -> None:
+        self.changing = True
+        self.render(focus_on="box")
+
+    def cancel(self) -> None:
+        self.changing = False
+        self.typed = ""
+        self.render(focus_on="change")
+        self.panel.report(f"Kept the saved value of {self.row.name}.")
+
+    async def save(self) -> None:
+        name = self.row.name
+        value = self.typed
         if not value.strip():
-            self.report(f"Type the value for {name} first.")
+            self.panel.report(f"Type the value for {name} first.")
             return
         try:
-            await run.io_bound(write_dotenv_values, self.project_root, {name: value})
-        except ConfigError as exc:
-            self.report(f"Could not save {name}. {exc}")
+            await run.io_bound(write_dotenv_values, self.panel.project_root, {name: value})
+        except MultiLineValueError:
+            self.panel.report(
+                f"Could not save {name}. Its saved value spans several lines, so it cannot be "
+                "changed here. Ask the person who maintains these tests to fix it."
+            )
             return
-        finally:
-            self.typed.pop(name, None)
-            control = self.inputs.get(name)
-            if control is not None and not control.is_deleted:
-                set_input_value(control, "")
-        self.report(f"Saved {name} on this computer. Checking Setup again…")
-        await self.on_saved()
-        await self.refresh()
-        if not self.section.is_deleted:
-            self.report(f"Saved {name} on this computer.")
+        except ConfigError as exc:
+            self.panel.report(f"Could not save {name}. {exc}")
+            return
+        self.typed = ""
+        self.changing = False
+        self.row = SecretRow(name, self.row.environments, "saved")
+        self.render(focus_on="change")
+        self.panel.report(f"Saved {name} on this computer. Checking Setup again…")
+        await self.panel.on_saved()
+        if not self.container.is_deleted:
+            self.panel.report(f"Saved {name} on this computer.")

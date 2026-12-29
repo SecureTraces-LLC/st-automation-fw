@@ -259,6 +259,17 @@ header :focus-visible { outline-color: #ffffff !important; }
   background: #fffbeb;
   color: var(--sta-ink);
 }
+.sta-alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sta-space-2);
+  margin: var(--sta-space-4) var(--sta-space-4) 0;
+  padding: var(--sta-space-3) var(--sta-space-4);
+  border: 3px solid #b91c1c;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: var(--sta-ink);
+}
 .sta-waiting-case {
   display: flex;
   flex-direction: column;

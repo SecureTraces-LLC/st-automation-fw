@@ -30,6 +30,7 @@ from sta_fw.dashboard.display import display_masker
 from sta_fw.dashboard.guard import RequestGuard, validate_port
 from sta_fw.dashboard.history_page import render_history_page
 from sta_fw.dashboard.insights_page import render_insights_page
+from sta_fw.dashboard.run_alerts import render_run_alerts
 from sta_fw.dashboard.run_page import render_run_page
 from sta_fw.dashboard.run_store import RUNS, stop_started_runs
 from sta_fw.dashboard.setup_page import FolderOpener, render_setup_page
@@ -185,6 +186,7 @@ def _render_shell(title: str, project_root: Path, *, active: str) -> ui.label:
                     ui.page_title(f"{text} - {title}")
                     link.props('aria-current="page"')
     render_waiting_notice(project_root)
+    render_run_alerts()
     return heading
 
 

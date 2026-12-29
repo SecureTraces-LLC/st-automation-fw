@@ -33,7 +33,7 @@ POLLING_PATH = "/_nicegui_ws/socket.io/?EIO=4&transport=polling"
 _DASHBOARD_TEST_BOOTSTRAP = """
 import runpy, sys
 from sta_fw.dashboard import app as dashboard
-from sta_fw.dashboard import setup_page
+from sta_fw.dashboard import run_alerts, setup_page
 from sta_fw.dashboard import sign_in_browser
 from sta_fw.dashboard.__main__ import main
 
@@ -51,6 +51,10 @@ if sign_in_browser_script:
         starter=runpy.run_path(sign_in_browser_script)["start"]
     )
 setup_page.run_install_fix = refuse
+def notify(title, text):
+    print(f"Desktop notification: {title}: {text}", flush=True)
+
+run_alerts.ALERTS.notifier = notify
 if script:
     setup_page.run_install_fix = runpy.run_path(script)['install']
 main()

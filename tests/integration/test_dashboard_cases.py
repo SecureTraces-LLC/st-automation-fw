@@ -598,6 +598,23 @@ def test_run_page_shows_a_failed_backup_once_the_run_has_ended(page: Page, tmp_p
         assert str(Path.home()) not in status.inner_text()
         assert_accessible(page)
 
+        run_id = _run_id_from_url(page)
+        alert = page.get_by_role("alert").filter(has_text=f"Run {run_id} ended with an error.")
+        expect(alert).to_be_visible(timeout=_LOAD_TIMEOUT_MS)
+        assert_accessible(page)
+        log = (tmp_path / "server.log").read_text(encoding="utf-8", errors="replace")
+        assert (
+            f"Desktop notification: Run ended with an error: Run {run_id} ended with an error."
+            in log
+        )
+        page.goto(f"http://127.0.0.1:{port}/cases")
+        expect(alert).to_be_visible(timeout=_LOAD_TIMEOUT_MS)
+        page.get_by_role("button", name=f"Dismiss the notice about run {run_id}").click()
+        expect(alert).to_have_count(0)
+        page.reload()
+        expect(page.get_by_role("status")).to_have_text("1 case loaded", timeout=_LOAD_TIMEOUT_MS)
+        expect(alert).to_have_count(0)
+
 
 def _ended_run_with_failed_backup(project_name: str, output: Path, work: Path) -> tuple[str, str]:
     """A run another process recorded and finalised, whose backup the output folder blocked."""

@@ -27,6 +27,7 @@ from sta_fw.dashboard.catalogue_store import (
     prerun_summary,
 )
 from sta_fw.dashboard.display import display_masker, hide_paths
+from sta_fw.dashboard.run_alerts import alert_if_failed
 from sta_fw.dashboard.run_store import RUNS
 from sta_fw.dashboard.widgets import (
     heading,
@@ -40,7 +41,7 @@ from sta_fw.dashboard.widgets import (
 from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.run_request import RunRequest, RunStartError, parallel_limit_bounds
-from sta_fw.runner import start_run
+from sta_fw.runner import RunningRun, start_run
 from sta_fw.runs import is_run_id
 
 _LOG = logging.getLogger(__name__)
@@ -62,9 +63,15 @@ _MY_BROWSER_SESSIONS_NOTE = (
 _SIGN_IN_POLL_INTERVAL_S = 1.0
 
 
-async def _release_finished_run(run_id: str) -> None:
-    while RUNS.get(run_id) is not None:
+async def _release_finished_run(live: RunningRun) -> None:
+    while RUNS.get(live.run_id) is not None:
         await asyncio.sleep(1)
+    try:
+        snapshot = await run.io_bound(live.progress)
+    except Exception as exc:
+        _LOG.warning("Reading how a run ended failed: %s", type(exc).__name__)
+        return
+    alert_if_failed(snapshot)
 
 
 def _parse_limit(raw: str) -> int | None:
@@ -423,7 +430,7 @@ class RunSummaryPanel:
             _LOG.warning("Starting a run failed: %s", type(exc).__name__)
             self.show_error("Check Setup, then try again.", None)
             return
-        background_tasks.create(_release_finished_run(started.run_id), name="Release finished run")
+        background_tasks.create(_release_finished_run(started), name="Release finished run")
         if not self.status.is_deleted:
             self.status.set_text(f"Run {started.run_id} started.")
         self.client.open(f"/run/{started.run_id}")

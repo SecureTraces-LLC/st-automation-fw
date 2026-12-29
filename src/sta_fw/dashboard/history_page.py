@@ -34,6 +34,7 @@ from sta_fw.dashboard.run_files import (
     readable_run_name,
     resolve_screenshot,
     run_folder,
+    share_contents,
     share_run,
 )
 from sta_fw.dashboard.run_summary import RunSummaryPanel
@@ -365,18 +366,22 @@ class _HistoryPage:
         shared = entry.publish_state == "published" and not entry.publication_issue
         if not shared and not is_on_this_computer(entry):
             return
+        shareable = entry.publish_state != "files removed" and not (
+            entry.publish_state == "published" and entry.publication_issue
+        )
         with ui.row().classes("items-center gap-2"):
             button = ui.button(
                 "Open run folder", on_click=partial(self.open_run_folder, view.folders, entry)
             )
             button.props("outline")
             button.props["aria-label"] = f"Open run folder ({entry.run_id})"
-            if entry.publish_state != "files removed" and not (
-                entry.publish_state == "published" and entry.publication_issue
-            ):
-                button = ui.button("Share this run", on_click=partial(self.share, view, entry))
-                button.props("outline")
-                button.props["aria-label"] = f"Share this run as a zip file ({entry.run_id})"
+            if shareable:
+                share_button = ui.button("Share this run").props("outline")
+                share_button.props["aria-label"] = f"Share this run as a zip file ({entry.run_id})"
+        if shareable:
+            panel = ui.element("section").classes(_PANEL_CLASS)
+            panel.set_visibility(False)
+            share_button.on("click", partial(self.open_share, view, entry, panel, share_button))
 
     def render_failed_cases(
         self, view: _HistoryView, entry: HistoryRun, cases: tuple[FailedCase, ...]
@@ -446,7 +451,83 @@ class _HistoryPage:
         else:
             self.set_status("Opened the run folder in a new window.")
 
-    async def share(self, view: _HistoryView, entry: HistoryRun) -> None:
+    async def open_share(
+        self, view: _HistoryView, entry: HistoryRun, panel: ui.element, opener: ui.button
+    ) -> None:
+        if self.busy:
+            return
+        try:
+            contents = await run.io_bound(
+                share_contents, view.folders, entry, view.project.settings.name
+            )
+        except FileNotFoundError:
+            self.set_status(
+                "Could not find this run's report files. Refresh history and try again."
+            )
+            return
+        except PathOutsideBaseError, HistoryFileError, ValueError, OSError:
+            self.set_status(
+                "Could not verify this run's report files, so nothing can be shared. "
+                "Refresh history and try again."
+            )
+            return
+        if panel.is_deleted:
+            return
+        panel.clear()
+        with panel:
+            title = heading("Share this run", 4)
+            ui.label("The report is always included.")
+            screenshots = ui.checkbox("Screenshots", value=True)
+            screenshots.set_visibility(contents.screenshots)
+            recordings = ui.checkbox("Browser recordings", value=False)
+            recordings.set_visibility(contents.recordings)
+            ui.label(
+                "This file may include sensitive data, such as customer details. "
+                "Share it only with people who should see it."
+            ).classes("break-words")
+            warning = ui.label(
+                "Recordings can include a live sign-in. Someone who has the file could use "
+                "that account. Share them only with a developer you trust."
+            ).classes("font-semibold break-words")
+            warning.props('role="status" aria-live="polite"')
+            warning.set_visibility(False)
+            recordings.on_value_change(lambda event: warning.set_visibility(event.value is True))
+            with ui.row().classes("items-center gap-2"):
+                ui.button(
+                    "Save zip file",
+                    on_click=lambda: self.share(
+                        view,
+                        entry,
+                        panel,
+                        opener,
+                        screenshots=contents.screenshots and screenshots.value is True,
+                        recordings=contents.recordings and recordings.value is True,
+                    ),
+                )
+                ui.button("Cancel", on_click=lambda: self.close_share(panel, opener)).props(
+                    "outline"
+                )
+        panel.props["aria-labelledby"] = title.html_id
+        panel.set_visibility(True)
+        _focus_heading(title)
+
+    def close_share(self, panel: ui.element, opener: ui.button) -> None:
+        if panel.is_deleted:
+            return
+        panel.set_visibility(False)
+        panel.clear()
+        focus(opener)
+
+    async def share(
+        self,
+        view: _HistoryView,
+        entry: HistoryRun,
+        panel: ui.element,
+        opener: ui.button,
+        *,
+        screenshots: bool,
+        recordings: bool,
+    ) -> None:
         if self.busy:
             return
         project_name = view.project.settings.name
@@ -456,16 +537,23 @@ class _HistoryPage:
         try:
             target = await run.io_bound(downloads_folder)
             zip_path = await run.io_bound(
-                share_run, view.folders, entry, project_name, target, stem
+                partial(
+                    share_run,
+                    view.folders,
+                    entry,
+                    project_name,
+                    target,
+                    stem,
+                    screenshots=screenshots,
+                    recordings=recordings,
+                )
             )
         except FileNotFoundError:
-            self.set_status(
-                "Could not find this run's report files. Refresh history and try again."
-            )
+            self.set_status("Could not find this run's files. Refresh history and try again.")
             return
         except PathOutsideBaseError, HistoryFileError, ValueError:
             self.set_status(
-                "Could not verify this run's report files, so nothing was shared. "
+                "Could not verify this run's files, so nothing was shared. "
                 "Refresh history and try again."
             )
             return
@@ -476,9 +564,10 @@ class _HistoryPage:
             return
         finally:
             self.set_busy(False)
+        self.close_share(panel, opener)
         self.set_status(
-            f"Saved {zip_path.name} in your Downloads folder. Attach it to an email or a chat. "
-            "Browser recordings are left out because they can hold passwords."
+            f"Saved {zip_path.name} in your Downloads folder. "
+            "You can attach it to an email or a chat."
         )
         with contextlib.suppress(OSError):
             await run.io_bound(self.folder_opener, zip_path.parent)

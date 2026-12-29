@@ -271,10 +271,13 @@ def _write(path: Path) -> Path:
     return path.resolve()
 
 
-def _accept_manifest(db_path: Path, folder: Path, *, allure: bool) -> None:
+def _accept_manifest(
+    db_path: Path, folder: Path, *, allure: bool, run_id: str = TEAM, extra: tuple[str, ...] = ()
+) -> None:
     with closing(connect_database(db_path)) as conn:
-        row, results = read_run_snapshot(conn, TEAM, lambda _: None)
-        paths = ("report.html", "allure/index.html") if allure else ("report.html",)
+        # Each extra file stands for a screenshot a step points at.
+        row, results = read_run_snapshot(conn, run_id, lambda _: extra[0] if extra else None)
+        paths = ("report.html", *(("allure/index.html",) if allure else ()), *extra)
         snapshot = PublishedRun(
             schema_version=2 if allure else 1,
             project="Project",
@@ -294,7 +297,7 @@ def _accept_manifest(db_path: Path, folder: Path, *, allure: bool) -> None:
         (folder / "COMPLETE").touch()
         conn.execute(
             "UPDATE runs SET run_json_sha256 = ? WHERE run_id = ?",
-            (hashlib.sha256(raw).hexdigest(), TEAM),
+            (hashlib.sha256(raw).hexdigest(), run_id),
         )
 
 

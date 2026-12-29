@@ -78,6 +78,10 @@
 - **Insights.** A keyboard user can open the cases behind a number in the table.
 - **History.** The pager shows `Page X of Y` between Previous page and Next page.
   A keyboard user can open, confirm and close the Clean up and re-run panels.
+- **Share this run.** The panel is a `section` named by its "Share this run" heading (level 4), and focus moves to
+  that heading when it opens. Screenshots and Browser recordings are checkboxes named by their own labels. The
+  recordings warning appears in a polite `role="status"` line when that box is ticked. Cancel and a saved zip
+  close the panel and return focus to "Share this run". Passes axe at full width and at 320 px.
 
 ## Why it is this way
 

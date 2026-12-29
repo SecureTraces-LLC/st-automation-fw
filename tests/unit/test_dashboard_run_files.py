@@ -18,6 +18,7 @@ from sta_fw.dashboard.run_files import (
     readable_run_name,
     resolve_screenshot,
     run_folder,
+    share_contents,
     share_run,
 )
 from sta_fw.database import connect_database, connect_readonly, database_path, ensure_database
@@ -28,6 +29,8 @@ from sta_fw.published_run import read_run_snapshot
 from sta_fw.runs import run_files_dir
 
 from .test_dashboard_history_store import OWN, RESULTS, TEAM, _accept_manifest, _write, seed_run
+
+PUBLISHED_SHOT = "artifacts/screenshot-1.png"
 
 SHOT = "artifacts/ORD-2_small_s1.png"
 GOTO_TIMEOUT = (
@@ -184,7 +187,7 @@ def test_readable_run_name_is_safe_masked_and_unique() -> None:
     assert all(char.isalnum() or char in "._-" for char in name)
 
 
-def test_share_zips_only_manifest_files_and_never_traces(
+def test_share_by_default_zips_only_manifest_files_and_no_recordings(
     folders: Folders, history_db: Path, tmp_path: Path
 ) -> None:
     published = run_files_dir(folders.output, TEAM)
@@ -200,6 +203,71 @@ def test_share_zips_only_manifest_files_and_never_traces(
         assert sorted(archive.namelist()) == ["report.html", "run.json"]
         assert archive.read("report.html") == b"test file"
     assert [path.name for path in target.iterdir()] == ["readable-name.zip"]
+
+
+def _own_run_with_evidence(folders: Folders, history_db: Path) -> HistoryRun:
+    published = run_files_dir(folders.output, OWN)
+    _write(published / "report.html")
+    _write(published / PUBLISHED_SHOT)
+    _accept_manifest(history_db, published, allure=False, run_id=OWN, extra=(PUBLISHED_SHOT,))
+    run_files_dir(folders.work, OWN).joinpath("traces").mkdir(parents=True)
+    run_files_dir(folders.work, OWN).joinpath("traces/cart.zip").write_bytes(b"recording")
+    _, own = _runs(history_db)
+    return own
+
+
+@pytest.mark.parametrize(
+    ("screenshots", "recordings", "expected"),
+    [
+        (True, False, ["artifacts/screenshot-1.png", "report.html", "run.json"]),
+        (False, False, ["README.txt", "report.html", "run.json"]),
+        (
+            True,
+            True,
+            ["artifacts/screenshot-1.png", "recordings/cart.zip", "report.html", "run.json"],
+        ),
+        (False, True, ["README.txt", "recordings/cart.zip", "report.html", "run.json"]),
+    ],
+)
+def test_share_holds_exactly_the_ticked_files(
+    folders: Folders,
+    history_db: Path,
+    tmp_path: Path,
+    screenshots: bool,
+    recordings: bool,
+    expected: list[str],
+) -> None:
+    own = _own_run_with_evidence(folders, history_db)
+    assert share_contents(folders, own, "Project") == (True, True)
+
+    zipped = share_run(
+        folders,
+        own,
+        "Project",
+        tmp_path / "Downloads",
+        "readable-name",
+        screenshots=screenshots,
+        recordings=recordings,
+    )
+    with zipfile.ZipFile(zipped) as archive:
+        assert sorted(archive.namelist()) == expected
+        if recordings:
+            assert archive.read("recordings/cart.zip") == b"recording"
+        if not screenshots:
+            assert "screenshot" in archive.read("README.txt").decode("utf-8")
+    assert not any(run_files_dir(folders.output, OWN).rglob("*recordings*"))
+
+
+def test_share_offers_only_what_the_run_has(folders: Folders, history_db: Path) -> None:
+    published = run_files_dir(folders.output, TEAM)
+    _write(published / "report.html")
+    _accept_manifest(history_db, published, allure=False)
+    team, _ = _runs(history_db)
+    assert share_contents(folders, team, "Project") == (False, False)
+    # Recordings from another computer are never offered, even when it asks for them.
+    zipped = share_run(folders, team, "Project", folders.work / "zips", "team", recordings=True)
+    with zipfile.ZipFile(zipped) as archive:
+        assert sorted(archive.namelist()) == ["report.html", "run.json"]
 
 
 def test_share_refuses_changed_files_and_leaves_no_partial_zip(

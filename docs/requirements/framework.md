@@ -1083,9 +1083,14 @@ HTTP client to keep cookies from passing between apps or environments.
   The checks run off the event loop, and the button waits for them.
 - Each run offers "Open run folder": the shared folder of a published run, else the local folder of a run made on
   this computer. If the file manager cannot open it, History shows the folder's path.
-- "Share this run" zips the run's `run.json` and the files its manifest lists, each checked against the manifest's
-  size and hash while it is written, into the user's Downloads folder. A mismatch leaves no zip. Traces never go
-  in. The zip's name holds the project, local start time, outcome, cases and environment (masked, cut to 60
+- "Share this run" opens a small panel. The report is always included. "Screenshots" (ticked, shown only when
+  the run shared some) and "Browser recordings" (not ticked, shown only for this computer's runs that saved
+  traces) choose the rest, and the panel says the file may include sensitive data such as customer details.
+  "Save zip file" zips the run's `run.json` and the files its manifest lists, each checked against the
+  manifest's size and hash while it is written, into the user's Downloads folder, and "Cancel" closes the
+  panel. A mismatch leaves no zip. Without screenshots the zip holds a `README.txt` saying the report's
+  screenshot links will not open; the report itself is never edited, since its hash is checked. Ticked
+  recordings go in `recordings/` (see [security](security.md#traces-and-screenshots)). The zip's name holds the project, local start time, outcome, cases and environment (masked, cut to 60
   characters) and the run id's random ending.
 - "Why cases failed" shows one card per failed or errored case: the case title, one plain sentence on why it
   failed, "Failed at:" with the title of the step that failed (left out when no step failed) and, for this

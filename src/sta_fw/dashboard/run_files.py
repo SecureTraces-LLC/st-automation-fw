@@ -12,8 +12,14 @@ from collections.abc import Callable, Collection
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
-from sta_fw.dashboard.history_store import HistoryFileError, HistoryRun, report_manifest
+from sta_fw.dashboard.history_store import (
+    HistoryFileError,
+    HistoryRun,
+    report_manifest,
+    resolve_trace,
+)
 from sta_fw.database import check_database_files, connect_readonly
 from sta_fw.failure_reasons import failure_reason
 from sta_fw.files import check_unlinked_path, open_unlinked_file, unlinked_file
@@ -23,6 +29,20 @@ from sta_fw.runs import current_machine, run_files_dir
 
 _SCREENSHOT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _COPY_CHUNK = 1024 * 1024
+_SCREENSHOTS_FOLDER = "artifacts/"
+_RECORDINGS_FOLDER = "recordings"
+_README_FILENAME = "README.txt"
+_README_TEXT = (
+    "Screenshots were left out of this file, so the screenshot links in report.html "
+    "will not open.\n"
+)
+
+
+class ShareContents(NamedTuple):
+    """What a run has to offer besides its report."""
+
+    screenshots: bool
+    recordings: bool
 
 
 @dataclass(frozen=True)
@@ -171,19 +191,36 @@ def _add_verified(
         raise HistoryFileError("The report files do not match their manifest")
 
 
+def share_contents(folders: Folders, entry: HistoryRun, project_name: str) -> ShareContents:
+    _, _, snapshot = report_manifest(folders, entry, project_name)
+    return ShareContents(
+        screenshots=any(item.path.startswith(_SCREENSHOTS_FOLDER) for item in snapshot.manifest),
+        recordings=is_on_this_computer(entry) and bool(entry.traces),
+    )
+
+
 def share_run(
     folders: Folders,
     entry: HistoryRun,
     project_name: str,
     target_folder: Path,
     file_stem: str,
+    *,
+    screenshots: bool = True,
+    recordings: bool = False,
 ) -> Path:
     """Zip the run's report files, as listed and checked by its manifest, into `target_folder`.
 
-    Only what the run already shares goes in: the report, run.json and the failure screenshots.
-    Browser recordings (traces) stay out, because they can hold typed text, cookies and tokens.
+    Browser recordings go in only when asked for and only from this computer, because they can
+    hold typed text, cookies and tokens. They are not in the manifest, so `resolve_trace` checks
+    them instead.
     """
     base, folder, snapshot = report_manifest(folders, entry, project_name)
+    traces = (
+        [resolve_trace(folders, entry, trace) for trace in entry.traces]
+        if recordings and is_on_this_computer(entry)
+        else []
+    )
     target_folder.mkdir(parents=True, exist_ok=True)
     target = target_folder / f"{file_stem}.zip"
     handle, temporary = tempfile.mkstemp(prefix=".sta-share-", suffix=".zip", dir=target_folder)
@@ -200,8 +237,19 @@ def share_run(
                 None if entry.publish_state != "published" else entry.run_json_sha256,
             )
             for item in snapshot.manifest:
+                if not screenshots and item.path.startswith(_SCREENSHOTS_FOLDER):
+                    continue
                 source = unlinked_file(base, folder / item.path)
                 _add_verified(archive, source, base, item.path, item.size, item.sha256)
+            if not screenshots:
+                archive.writestr(_README_FILENAME, _README_TEXT)
+            for trace in traces:
+                with (
+                    open_unlinked_file(trace, base=folders.work) as reader,
+                    archive.open(f"{_RECORDINGS_FOLDER}/{trace.name}", "w") as writer,
+                ):
+                    while chunk := reader.read(_COPY_CHUNK):
+                        writer.write(chunk)
         os.replace(temporary, target)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)

@@ -448,3 +448,44 @@ def test_a_failed_case_card_names_the_reason_and_keeps_its_technical_details_clo
         expect(card.get_by_text("Case ID: ORD-2, small")).to_be_visible()
         expect(card.locator("pre")).to_contain_text("Actual value: Total 10")
         _check_wide_and_narrow(page)
+
+
+def test_share_panel_starts_with_recordings_unticked_and_warns_when_they_are_ticked(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    _publish(tmp_path, folders, OWN, machine=current_machine())
+    with closing(connect_database(database_path(folders.work))) as conn:
+        conn.execute(
+            "INSERT INTO result_traces VALUES (?, 'ORD-1', '', 1, 'traces/cart.zip')", (OWN,)
+        )
+    trace = run_files_dir(folders.work, OWN) / "traces/cart.zip"
+    trace.parent.mkdir(parents=True, exist_ok=True)
+    trace.write_bytes(b"recording")
+    with _serve(tmp_path, folders) as url:
+        _open_history(page, url, "Showing runs 1 to 1 of 1")
+        _tab_to(page, f"Share this run as a zip file ({OWN})")
+        page.keyboard.press("Enter")
+        panel = page.get_by_role("region", name="Share this run")
+        expect(panel.get_by_role("heading", name="Share this run")).to_be_focused()
+        expect(panel.get_by_text("The report is always included.")).to_be_visible()
+        # This run has no screenshots, so there is nothing to choose there.
+        expect(panel.get_by_role("checkbox", name="Screenshots")).to_be_hidden()
+        recordings = panel.get_by_role("checkbox", name="Browser recordings")
+        expect(recordings).not_to_be_checked()
+        expect(panel.get_by_text("may include sensitive data")).to_be_visible()
+        warning = panel.get_by_text("Recordings can include a live sign-in.")
+        expect(warning).to_be_hidden()
+        _check_wide_and_narrow(page)
+
+        recordings.focus()
+        page.keyboard.press("Space")
+        expect(recordings).to_be_checked()
+        expect(warning).to_be_visible()
+        _check_wide_and_narrow(page)
+
+        _tab_to(page, "Cancel")
+        page.keyboard.press("Enter")
+        expect(panel).to_be_hidden()
+        expect(
+            page.get_by_role("button", name=f"Share this run as a zip file ({OWN})")
+        ).to_be_focused()

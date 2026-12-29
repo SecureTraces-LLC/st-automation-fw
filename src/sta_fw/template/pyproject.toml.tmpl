@@ -5,7 +5,7 @@ requires-python = ">=3.15"
 dependencies = ["st-automation-fw==@VERSION@"]
 
 [tool.uv.sources]
-st-automation-fw = { git = "https://github.com/SecureTraces-LLC/st-automation-fw", tag = "v@VERSION@" }
+st-automation-fw = @FRAMEWORK_SOURCE@
 
 [tool.pytest.ini_options]
 testpaths = ["workflows"]

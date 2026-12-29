@@ -94,16 +94,20 @@ once per product.
    | Linux or macOS | `curl -LsSf https://astral.sh/uv/install.sh \| sh` | Debian or Ubuntu: `sudo apt-get install git`; Fedora or RHEL: `sudo dnf install git`; macOS: `xcode-select --install` |
 
    Check both with `uv --version` and `git --version`.
-2. **Create the project** from a release tag. This needs neither a framework checkout nor a package index.
+2. **Create the project** from a framework checkout. During the development phase new projects load the framework
+   from a local checkout: uv cannot install it from the release tag yet, because this repository uses Git's
+   SHA-256 format and uv supports only SHA-1.
 
    ```bash
-   uvx --from git+https://github.com/SecureTraces-LLC/st-automation-fw@v0.1.0 sta-fw new-project shop-tests
-   cd shop-tests
+   git clone https://github.com/SecureTraces-LLC/st-automation-fw
+   cd st-automation-fw
+   uv run sta-fw new-project ../shop-tests --framework-path .
+   cd ../shop-tests
    git init
    ```
 
-   From a framework checkout, `uv run sta-fw new-project ../shop-tests` does the same. The project starts with a
-   sample API app, two cases and a smoke suite.
+   Keep the framework checkout beside the project: the project names it by a relative path. The project starts
+   with a sample API app, two cases and a smoke suite.
 3. **Name the project** in `automation.yaml`. The name appears in the dashboard and on reports.
 
    ```yaml

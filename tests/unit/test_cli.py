@@ -209,7 +209,7 @@ def test_new_project_names_the_folder_as_it_was_typed(
 ) -> None:
     created: list[Path] = []
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "create_project", created.append)
+    monkeypatch.setattr(cli, "create_project", lambda destination, **_: created.append(destination))
 
     assert cli.main(args) == 0
 

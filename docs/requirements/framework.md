@@ -1102,7 +1102,7 @@ HTTP client to keep cookies from passing between apps or environments.
 
 | Command | Behavior |
 |---|---|
-| `new-project <folder>` | Copies the template and prints the destination. See [Project template](#project-template) |
+| `new-project <folder>` | Copies the template and prints the destination. `--framework-path PATH` uses a framework checkout instead of the release tag. See [Project template](#project-template) |
 | `dashboard` | Starts the dashboard. This is the only command that imports NiceGUI |
 | `run` | Requires either `--suite NAME` or `--selection FILE`, plus `--env ENV`. Accepts `--parallel N` and `--show-browser` or `--hide-browser` |
 | `catalogue` | Lists each app's reusable public actions and their docstrings from the code |
@@ -1150,7 +1150,7 @@ offline and a suite.
 | `.gitignore` | Ignores `.env` and run output |
 | Pytest settings | Turn off the cache provider with `-p no:cacheprovider` so direct runs keep cache files out of the repo |
 | `.python-version` | Python 3.15 |
-| `pyproject.toml` | Pins the framework by Git URL and `v<version>` tag |
+| `pyproject.toml` | Pins the framework by Git URL and `v<version>` tag, or with `--framework-path` loads it from a local checkout |
 | `docs/guide.md` | Setup, sample and conventions for people and coding assistants, including `app.expect(locator)` |
 | `docs/running.md` | Running tests and reading results from the dashboard, for people who do not write cases |
 | `AGENTS.md`, `.agents/` | Agent entry point, startup, conventions and handoff |
@@ -1164,6 +1164,10 @@ offline and a suite.
   paths with a linked component. If the copy fails, it removes the files it copied and the folders it created.
 - The CLI prints the supplied destination as a parsed path. For a relative folder it includes the `--project`
   path when explicitly supplied.
+- With `--framework-path`, the source is the checkout as an editable path, written relative to the project
+  (absolute only on another Windows drive). A path that is not a framework checkout is refused before any file is
+  copied. This is the install for the development phase: uv cannot fetch the release tag, because the framework
+  repository uses Git's SHA-256 object format and uv supports only SHA-1 repositories (uv issue 16007).
 - `new-project` copies the template without a lockfile. Resolving the release and its dependencies requires
   access to the sources. See [Launchers](#launchers) for first-run locking.
 

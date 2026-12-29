@@ -43,6 +43,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("new-project", parents=[common], help="Copy the project template")
     new.add_argument("folder", type=Path)
+    new.add_argument(
+        "--framework-path",
+        type=Path,
+        help="Use this framework checkout instead of the release tag (development phase)",
+    )
     commands.add_parser(
         "dashboard", parents=[common], add_help=False, help="Open the local dashboard"
     )
@@ -91,7 +96,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "new-project":
             destination = (project / args.folder).absolute()
-            create_project(destination)
+            framework = args.framework_path
+            if framework is not None:
+                framework = project / framework
+            create_project(destination, framework_path=framework)
             # The path as it was typed, so the output names no folder the user did not.
             shown = args.folder if given_project is None else given_project / args.folder
             print(f"Created {shown}")

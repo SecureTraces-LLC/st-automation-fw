@@ -33,6 +33,47 @@ def _pytest(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_new_project_can_use_a_local_framework_checkout(tmp_path: Path) -> None:
+    checkout = tmp_path / "st-automation-fw"
+    (checkout / "src" / "sta_fw").mkdir(parents=True)
+    (checkout / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+
+    assert (
+        cli.main(
+            [
+                "new-project",
+                "shop-tests",
+                "--project",
+                str(tmp_path),
+                "--framework-path",
+                "st-automation-fw",
+            ]
+        )
+        == 0
+    )
+
+    metadata = tomllib.loads((tmp_path / "shop-tests" / "pyproject.toml").read_text("utf-8"))
+    assert metadata["project"]["dependencies"] == [f"st-automation-fw=={__version__}"]
+    assert metadata["tool"]["uv"]["sources"]["st-automation-fw"] == {
+        "path": "../st-automation-fw",
+        "editable": True,
+    }
+
+
+def test_new_project_refuses_a_framework_path_that_is_no_checkout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "elsewhere").mkdir()
+
+    code = cli.main(
+        ["new-project", "shop-tests", "--project", str(tmp_path), "--framework-path", "elsewhere"]
+    )
+
+    assert code != 0
+    assert "The framework path is not a framework checkout" in capsys.readouterr().err
+    assert not (tmp_path / "shop-tests" / "pyproject.toml").exists()
+
+
 class _QuietStaticHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         pass

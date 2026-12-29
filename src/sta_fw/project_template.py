@@ -118,7 +118,29 @@ def _hold_directory(path: Path, parent: _Directory | None, handles: ExitStack) -
     return directory
 
 
-def create_project(destination: Path) -> None:
+_RELEASE_REPOSITORY = "https://github.com/SecureTraces-LLC/st-automation-fw"
+
+
+def framework_source(destination: Path, framework_path: Path | None) -> str:
+    """The project's uv source for the framework: the release tag, or a local checkout.
+
+    A local checkout is named relative to the project where it can be, so the two folders can
+    move together or sit at the same place on another machine.
+    """
+    if framework_path is None:
+        return f'{{ git = "{_RELEASE_REPOSITORY}", tag = "v{__version__}" }}'
+    checkout = Path(os.path.abspath(framework_path))
+    if not (checkout / "pyproject.toml").is_file() or not (checkout / "src" / "sta_fw").is_dir():
+        raise TemplateError("The framework path is not a framework checkout")
+    try:
+        target = Path(os.path.relpath(checkout, destination)).as_posix()
+    except ValueError:
+        # Another drive on Windows has no relative path.
+        target = checkout.as_posix()
+    return f"{{ path = {json.dumps(target)}, editable = true }}"
+
+
+def create_project(destination: Path, *, framework_path: Path | None = None) -> None:
     _refuse_links(destination.absolute())
     destination = Path(os.path.abspath(destination))
     try:
@@ -133,6 +155,7 @@ def create_project(destination: Path) -> None:
         "pyproject.toml": {
             "@PACKAGE_NAME@": f"{normalized or 'automation'}-cases",
             "@VERSION@": __version__,
+            "@FRAMEWORK_SOURCE@": framework_source(destination, framework_path),
         },
     }
     template = files("sta_fw").joinpath("template")

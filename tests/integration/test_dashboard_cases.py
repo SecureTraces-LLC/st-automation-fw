@@ -502,6 +502,26 @@ def test_select_all_shown_replaces_the_selection_with_the_shown_cases(
     )
 
 
+def test_run_selected_waits_for_a_case_and_select_all_turns_into_clear(
+    page: Page, dashboard: _Dashboard
+) -> None:
+    _open_cases(page, dashboard)
+    run_selected = page.get_by_role("button", name="Run selected")
+    expect(page.get_by_text("0 cases selected")).to_be_visible()
+    expect(run_selected).to_be_disabled()
+
+    page.get_by_role("button", name="Select all shown").click()
+
+    expect(page.get_by_text("7 cases selected")).to_be_visible()
+    expect(run_selected).to_be_enabled()
+    page.get_by_role("button", name="Clear selection").click()
+
+    expect(page.get_by_text("0 cases selected")).to_be_visible()
+    expect(page.get_by_role("status")).to_have_text("Selection cleared.")
+    expect(run_selected).to_be_disabled()
+    expect(page.get_by_role("button", name="Select all shown")).to_be_visible()
+
+
 _LOST_OUTPUT_FILES = {
     "pytest.ini": "[pytest]\n",
     # pytest's controller ends once the case has run, before it records the run's end, so the

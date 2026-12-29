@@ -31,6 +31,7 @@ from sta_fw.dashboard.run_summary import RunSummaryPanel
 from sta_fw.dashboard.widgets import (
     ShellRenderer,
     TextTag,
+    cases_text,
     focus,
     heading,
     labelled_select,
@@ -41,10 +42,6 @@ from sta_fw.dashboard.widgets import (
 
 _LOG = logging.getLogger(__name__)
 _ANY = ""
-
-
-def _cases_text(count: int) -> str:
-    return f"{count} case" if count == 1 else f"{count} cases"
 
 
 class _CasesPage:
@@ -98,7 +95,7 @@ class _CasesPage:
                     "Select all shown", on_click=self.select_all_shown
                 ).props("outline")
                 self.run_selected_button = ui.button("Run selected", on_click=self.run_selected)
-                self.count_label = ui.label(_cases_text(0) + " selected").classes("sta-detail")
+                self.count_label = ui.label(cases_text(0) + " selected").classes("sta-detail")
 
             self.summary_box = ui.element("section").classes("sta-panel w-full")
             self.summary_box.props["aria-labelledby"] = "sta-summary-heading"
@@ -131,6 +128,8 @@ class _CasesPage:
         for button in buttons:
             if not button.is_deleted:
                 button.set_enabled(not starting)
+        if not starting:
+            self.update_count()
 
     def invalidate_summary(self, reason: str) -> None:
         """Closes an open summary whose selection no longer matches what the page shows."""
@@ -164,7 +163,7 @@ class _CasesPage:
             self.render_suites()
             self.render_filters()
             self.render_tree()
-            loaded = f"{_cases_text(len(snapshot.cases))} loaded"
+            loaded = f"{cases_text(len(snapshot.cases))} loaded"
             self.set_status(f"{loaded}. {snapshot.error}" if snapshot.error else loaded)
         finally:
             self.loading = False
@@ -294,7 +293,7 @@ class _CasesPage:
         self.invalidate_summary("the filter changed")
         self.render_tree()
         shown = len(filter_cases(self.cases, self.case_filter))
-        self.set_status(f"{_cases_text(shown)} shown after filtering.")
+        self.set_status(f"{cases_text(shown)} shown after filtering.")
 
     def toggle_tag(self, tag: str, event: ValueChangeEventArguments[bool | None]) -> None:
         tags = set(self.case_filter.tags)
@@ -348,7 +347,7 @@ class _CasesPage:
             checkbox.props["aria-label"] = f"Select {node.level} {node.title}"
             self.checkboxes.append((node, checkbox))
             expansion = ui.expansion(
-                f"{node.title} ({_cases_text(len(node.pairs))})", value=True
+                f"{node.title} ({cases_text(len(node.pairs))})", value=True
             ).classes("w-full min-w-0")
             expansion.props.update(
                 {
@@ -378,19 +377,36 @@ class _CasesPage:
             self.syncing = False
         self.update_count()
 
+    def all_shown_selected(self) -> bool:
+        shown = filter_cases(self.cases, self.case_filter)
+        return bool(shown) and all(case.pair in self.selected for case in shown)
+
     def update_count(self) -> None:
         count = len(ordered_selection(self.cases, self.selected))
-        self.count_label.set_text(f"{_cases_text(count)} selected")
+        self.count_label.set_text(f"{cases_text(count)} selected")
+        if self.starting:
+            return
+        self.run_selected_button.set_enabled(count > 0)
+        self.select_all_button.set_text(
+            "Clear selection" if self.all_shown_selected() else "Select all shown"
+        )
+        self.select_all_button.set_enabled(bool(filter_cases(self.cases, self.case_filter)))
 
     def select_all_shown(self) -> None:
         if self.starting:
+            return
+        if self.all_shown_selected():
+            self.selected = set()
+            self.sync_checkboxes()
+            self.invalidate_summary("the selection changed")
+            self.set_status("Selection cleared.")
             return
         shown = filter_cases(self.cases, self.case_filter)
         # "Everything shown" is the run: a case ticked earlier but hidden now is let go.
         self.selected = {case.pair for case in shown}
         self.sync_checkboxes()
         self.invalidate_summary("the selection changed")
-        self.set_status(f"Selected all {_cases_text(len(shown))} shown.")
+        self.set_status(f"Selected all {cases_text(len(shown))} shown.")
 
     def run_selected(self) -> None:
         if self.starting:

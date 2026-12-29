@@ -18,6 +18,10 @@ class ShellRenderer(Protocol):
     def __call__(self, *, active: str) -> ui.label: ...
 
 
+def cases_text(count: int) -> str:
+    return f"{count} case" if count == 1 else f"{count} cases"
+
+
 class TextTag(TextElement):
     """Any HTML element whose content is plain text, escaped like every NiceGUI label."""
 

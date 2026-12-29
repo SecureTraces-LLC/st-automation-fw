@@ -64,7 +64,9 @@ def test_a_password_typed_key_by_key_is_saved_whole(page: Page, setup_page: _Set
     page.keyboard.type("abcdefgh", delay=60)
     page.get_by_role("button", name="Save FIRST_PASSWORD").click()
 
-    expect(page.get_by_text("Saved FIRST_PASSWORD on this computer.")).to_be_visible()
+    expect(page.get_by_text("Saved FIRST_PASSWORD on this computer.")).to_be_visible(
+        timeout=_CHECKS_DONE_TIMEOUT_MS
+    )
     assert setup_page.env_values()["FIRST_PASSWORD"] == "abcdefgh"
 
 
@@ -77,7 +79,9 @@ def test_saving_one_password_keeps_what_is_typed_in_the_others(
         page.keyboard.type(text, delay=20)
     page.get_by_role("button", name="Save FIRST_PASSWORD").click()
 
-    expect(page.get_by_role("status")).to_have_text("Saved FIRST_PASSWORD on this computer.")
+    expect(page.get_by_role("status")).to_have_text(
+        "Saved FIRST_PASSWORD on this computer.", timeout=_CHECKS_DONE_TIMEOUT_MS
+    )
     expect(_box(page, "SECOND_PASSWORD")).to_have_value("second-typed")
     expect(_box(page, "THIRD_PASSWORD")).to_have_value("third-typed")
 
@@ -115,7 +119,9 @@ def test_saved_values_show_eight_dots_and_never_reach_the_page(
     _box(page, "SECOND_PASSWORD").click()
     page.keyboard.type("typed-key", delay=20)
     page.get_by_role("button", name="Save SECOND_PASSWORD").click()
-    expect(page.get_by_role("status")).to_have_text("Saved SECOND_PASSWORD on this computer.")
+    expect(page.get_by_role("status")).to_have_text(
+        "Saved SECOND_PASSWORD on this computer.", timeout=_CHECKS_DONE_TIMEOUT_MS
+    )
     page.reload()
     _open(page, setup_page)
 

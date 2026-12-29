@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from sta_fw.dashboard import insights_store
+from sta_fw.dashboard.auto_retry import retry_label
 from sta_fw.dashboard.insights_store import InsightRange, InsightsSnapshot, SliceKind, read_insights
 from sta_fw.database import connect_database, connect_readonly, database_path, ensure_database
 from sta_fw.markers import CatalogueEntry
@@ -295,3 +296,25 @@ def test_app_pass_rate_includes_a_started_case_that_was_stopped(history: Path) -
     assert (shop.passed, shop.attempted) == (3, 8)
     assert any(case.case_id == "ORD-8" and case.latest_status == "stopped" for case in shop.cases)
     assert all(case.case_id != "ORD-9" for case in shop.cases)
+
+
+def test_a_retry_run_does_not_change_insights(history: Path) -> None:
+    kinds: tuple[SliceKind, ...] = ("area", "workflow", "tag")
+    before = {kind: read_insights(history, kind, _RANGE) for kind in kinds}
+    with closing(connect_database(history)) as conn:
+        conn.execute(
+            "INSERT INTO runs (run_id, started_at, finished_at, state, environment, source,"
+            " machine, user_name, parallel_limit, browser, framework_version, selection)"
+            " VALUES ('retry', '2026-12-16T09:30:00Z', '2026-12-16T09:40:00Z', 'passed', 'qa',"
+            " 'own', 'host', 'tester', 1, 'chromium', '0', ?)",
+            (retry_label("second"),),
+        )
+        conn.execute(
+            "INSERT INTO results (run_id, case_id, variant_id, status, area, workflow,"
+            " case_title, scenario, area_title, workflow_title, scenario_title)"
+            " VALUES ('retry', 'ORD-1', 'b', 'passed', 'sales', 'orders', 'New title',"
+            " 'checkout', 'Area', 'Workflow', 'Scenario')"
+        )
+        conn.execute("INSERT INTO result_tags VALUES ('retry', 'ORD-1', 'b', 'smoke')")
+    for kind, snapshot in before.items():
+        assert read_insights(history, kind, _RANGE) == snapshot

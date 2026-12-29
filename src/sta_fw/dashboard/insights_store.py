@@ -10,6 +10,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
+from sta_fw.dashboard.auto_retry import RETRY_LABEL_PREFIX
 from sta_fw.database import connect_readonly, format_utc_timestamp, register_utc_timestamp
 from sta_fw.records import ResultStatus
 
@@ -41,6 +42,8 @@ WITH eligible_runs AS (
     SELECT run_id, utc_timestamp(started_at) AS run_start
     FROM runs
     WHERE state <> 'running'
+      -- A retry run repeats cases of an earlier run; counting it would hide the first failure.
+      AND substr(coalesce(selection, ''), 1, length(:retry_prefix)) <> :retry_prefix
       AND (:environment IS NULL OR environment = :environment)
       AND (
            (started_at >= :date_start AND started_at < :date_end)
@@ -220,6 +223,7 @@ def read_insights(
         "start": format_utc_timestamp(period.start),
         "end": format_utc_timestamp(period.end),
         "environment": environment,
+        "retry_prefix": RETRY_LABEL_PREFIX,
         "limit": limit,
     }
     slices: list[InsightSlice] = []

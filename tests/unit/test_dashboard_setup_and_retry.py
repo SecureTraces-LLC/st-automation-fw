@@ -13,6 +13,7 @@ from sta_fw.dashboard import auto_retry
 from sta_fw.dashboard.auto_retry import flaky_cases, is_retry_label, plan_retry, retry_label
 from sta_fw.dashboard.setup_editors import secret_rows
 from sta_fw.database import connect_database, database_path, ensure_database
+from sta_fw.handover import failed_by_a_person, needs_a_person, nobody_finished
 from sta_fw.runner import RunRequest
 from sta_fw.secrets import write_dotenv_values
 
@@ -124,14 +125,23 @@ def test_runs_that_did_not_fail_on_their_own_are_not_retried(
     assert plan_retry(_request(tmp_path), OWN, retry_db) is None
 
 
-def test_cases_that_needed_a_person_are_not_retried(
-    tmp_path: Path, retry_db: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "message",
+    [
+        needs_a_person("Signing in did not finish within 20s"),
+        failed_by_a_person("Approve the payment"),
+        nobody_finished("30 minutes", "Approve the payment"),
+    ],
+    ids=["needs a person", "failed by a person", "no one finished"],
+)
+def test_cases_a_person_already_dealt_with_are_not_retried(
+    tmp_path: Path, retry_db: Path, monkeypatch: pytest.MonkeyPatch, message: str
 ) -> None:
     _catalogue(monkeypatch, [("ORD-1", ""), ("ORD-2", "small")])
     with closing(connect_database(retry_db)) as conn:
         conn.execute(
             "UPDATE results SET failure_message = ? WHERE run_id = ? AND case_id = 'ORD-1'",
-            ("Needs a person: Signing in did not finish within 20s", OWN),
+            (f"E   AssertionError: {message}", OWN),
         )
     retry = plan_retry(_request(tmp_path), OWN, retry_db)
     assert retry is not None

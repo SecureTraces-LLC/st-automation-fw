@@ -306,8 +306,10 @@ class ProjectSettings(BaseModel):
     allure_report: StrictBool = True
     traces: Literal["failed", "all"] = "failed"
     show_browser: StrictBool = True
-    # The dashboard runs a run's failed cases once more, as a run of their own, to spot flaky ones.
-    retry_failed_cases: StrictBool = True
+    # The dashboard can run a run's failed cases once more, as a run of their own, to spot flaky
+    # ones. Off by default: a second run can create an order or ticket twice, or lock an account
+    # by trying a wrong password again.
+    retry_failed_cases: StrictBool = False
     flash_browser_window: StrictBool = True
     browser_mode: BrowserMode = "clean"
     session_folder: SessionFolder = "work"

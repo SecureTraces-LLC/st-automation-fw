@@ -199,7 +199,12 @@ class RunSummaryPanel:
             value=self.retry_failed,
             on_change=lambda event: setattr(self, "retry_failed", bool(event.value)),
         )
+        self.retry_note = ui.label(
+            "Tests that create orders or other records will create them again."
+        ).classes("sta-detail")
+        self.retry_box.props["aria-describedby"] = self.retry_note.html_id
         self.retry_box.set_visibility(not is_retry_label(self.label))
+        self.retry_note.set_visibility(not is_retry_label(self.label))
         self.details = ui.column().classes("gap-2 sta-run-notes")
         with ui.row().classes("items-center gap-3") as self.sign_in_box:
             self.sign_in_button = ui.button(

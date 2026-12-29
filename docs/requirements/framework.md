@@ -52,7 +52,7 @@ Import `App`, `AppConfigError`, `Secret`, `MissingSecretError`, `secret`, `step`
 | `case_timeout` | `15m`. See [Case time limit](#case-time-limit) |
 | `allure_report` | `true`. See [Allure report](#allure-report) |
 | `show_browser` | `true`. Runs show the browser windows. See [Visible browser](#visible-browser) |
-| `retry_failed_cases` | `true`. When a dashboard run ends as failed, the dashboard runs its failed cases once more as a run of their own; a case that passes then is shown as likely flaky in History. A run in your own browser, a stopped or interrupted run and a retry are never retried. The run summary has a checkbox to turn it off for one run |
+| `retry_failed_cases` | `false`. When it is on and a dashboard run ends as failed, the dashboard runs its failed cases once more as a run of their own; a case that passes then is shown in History as one whose problem may come and go. Off by default because a second run can create an order or ticket twice, or lock an account by trying a wrong password again. A run in your own browser, a stopped or interrupted run and a retry are never retried, nor is a case a person already dealt with (it needed a person, a person failed it, or no one finished it in time). Review run has the checkbox, unticked unless this is `true`, with the note "Tests that create orders or other records will create them again." |
 | `flash_browser_window` | `true`. On Windows, flashes the browser's taskbar button when a case waits for a person. See [Sign-ins that need a person](#sign-ins-that-need-a-person) |
 | `browser_mode` | `clean`. Also accepts `sign_in_profile` and `my_browser`. See [Browser modes](#browser-modes) |
 | `session_folder` | `work`. Also accepts `project`. Where saved sign-ins and the sign-in profile live. See [Browser modes](#browser-modes) |
@@ -1092,13 +1092,15 @@ HTTP client to keep cookies from passing between apps or environments.
   manifest's size and hash while it is written, into the user's Downloads folder, and "Cancel" closes the
   panel. A mismatch leaves no zip. Without screenshots the zip holds a `README.txt` saying the report's
   screenshot links will not open; the report itself is never edited, since its hash is checked. Ticked
-  recordings go in `recordings/` (see [security](security.md#traces-and-screenshots)). The zip's name holds the project, local start time, outcome, cases and environment (masked, cut to 60
-  characters) and the run id's random ending.
+  recordings go in `recordings/` (see [security](security.md#traces-and-screenshots)). The zip's name holds the
+  project, local start time, outcome, cases and environment (masked, cut to 60 characters) and the run id's
+  random ending.
 - "Why cases failed" shows one card per failed or errored case: the case title, one plain sentence on why it
   failed, "Failed at:" with the title of the step that failed (left out when no step failed) and, for this
   computer's own runs, "See screenshot" and "Open browser recording". "Technical details" is closed at first
   and holds the case ID and the full stored error, with local paths hidden. A case that passed in the automatic
-  retry is marked "Likely flaky".
+  retry says: "This test failed, then passed when it ran again. The problem may come and go. If it keeps
+  happening, tell the person who maintains these tests."
 - The sentence comes from `sta_fw.failure_reasons`, a table of rules where the first match wins. A rule uses only
   wording the error itself proves: a person's sign-in hand-over and how it ended, a failure while getting ready,
   a site that could not be reached, the case's time limit, a page that did not load in time, the expected and the
@@ -1138,6 +1140,8 @@ HTTP client to keep cookies from passing between apps or environments.
   | Pass rate | The last N matching finished runs for the group (default 10) |
 - Variants count as one outcome per case per run. Skipped cases appear but do not count toward the pass rate.
   Stopped or interrupted runs keep their recorded outcomes.
+- Automatic retry runs (label starting with `auto_retry.RETRY_LABEL_PREFIX`) are left out, so a retry that
+  passes cannot hide the first failure.
 - Tables and case lists show 50 rows per page. Totals cover the whole selection. Filters are locked while a
   parameterised, read-only query runs off the event loop. That query reads the figures and the cases behind
   them together from one snapshot. Area and workflow grouping also looks up current titles.

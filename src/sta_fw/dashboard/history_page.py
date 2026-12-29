@@ -430,8 +430,8 @@ class _HistoryPage:
                 ui.label(f"Failed at: {mask(case.failed_step)}").classes("break-words")
             if case.passed_on_retry:
                 ui.label(
-                    "Likely flaky: it passed when it ran again automatically. "
-                    "Tell a QA engineer if it keeps happening."
+                    "This test failed, then passed when it ran again. The problem may come and "
+                    "go. If it keeps happening, tell the person who maintains these tests."
                 ).classes("font-semibold break-words")
             if case.screenshots or case.traces:
                 with ui.row().classes("items-center gap-2"):

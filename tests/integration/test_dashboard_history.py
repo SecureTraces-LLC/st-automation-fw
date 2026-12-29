@@ -12,6 +12,7 @@ from playwright.sync_api import Page, expect
 
 from sta_fw.a11y import assert_accessible
 from sta_fw.config import load_project
+from sta_fw.dashboard.auto_retry import retry_label
 from sta_fw.dashboard.display import format_local_time
 from sta_fw.database import (
     connect_database,
@@ -489,3 +490,37 @@ def test_share_panel_starts_with_recordings_unticked_and_warns_when_they_are_tic
         expect(
             page.get_by_role("button", name=f"Share this run as a zip file ({OWN})")
         ).to_be_focused()
+
+
+def test_a_case_that_passed_when_it_ran_again_says_the_problem_may_come_and_go(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    db_path = database_path(folders.work)
+    ensure_database(db_path)
+    seed_run(
+        db_path,
+        OWN,
+        machine=current_machine(),
+        publish_state="not published",
+        results=(("ORD-1", "", "failed"),),
+    )
+    seed_run(
+        db_path,
+        _RECENT,
+        started_at="2026-11-10T10:30:00Z",
+        machine=current_machine(),
+        state="passed",
+        selection=retry_label(OWN),
+        publish_state="not published",
+        results=(("ORD-1", "", "passed"),),
+    )
+    with _serve(tmp_path, folders) as url:
+        _open_history(page, url, "Showing runs 1 to 2 of 2")
+        expect(
+            page.get_by_text(
+                "This test failed, then passed when it ran again. The problem may come and go. "
+                "If it keeps happening, tell the person who maintains these tests."
+            )
+        ).to_be_visible()
+        expect(page.get_by_text("Likely flaky", exact=False)).to_have_count(0)
+

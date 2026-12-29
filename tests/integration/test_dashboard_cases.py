@@ -460,6 +460,13 @@ def test_review_run_shows_the_browser_by_default_and_a_run_can_hide_it(
     show = page.get_by_role("checkbox", name="Show the browser while cases run")
     expect(show).to_be_checked()
     expect(page.get_by_text("The browser shows while cases run.", exact=False)).to_be_visible()
+    retry = page.get_by_role(
+        "checkbox", name="If cases fail, run them once more to spot flaky ones"
+    )
+    expect(retry).not_to_be_checked()
+    expect(
+        page.get_by_text("Tests that create orders or other records will create them again.")
+    ).to_be_visible()
     assert_accessible(page)
 
     show.click()

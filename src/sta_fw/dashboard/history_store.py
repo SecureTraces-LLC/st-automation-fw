@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -185,6 +185,38 @@ def select_failed(db_path: Path, run_id: str, current: Collection[Pair]) -> Fail
             " ORDER BY r.case_id, r.variant_id",
             (run_id,),
         ).fetchall()
+    return _match_rows(rows, current, failed_only=True)
+
+
+def missing_tests(
+    db_path: Path, run_ids: Collection[str], current: Collection[Pair]
+) -> dict[str, tuple[int, int]]:
+    """For each run with tests no longer in `current`: how many are gone, of how many."""
+    if not run_ids or not check_database_files(db_path):
+        return {}
+    marks = ", ".join("?" for _ in run_ids)
+    with closing(connect_readonly(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT r.run_id, r.case_id, r.variant_id, r.status, runs.source"  # noqa: S608
+            f" FROM results AS r JOIN runs USING (run_id) WHERE r.run_id IN ({marks})"
+            " ORDER BY r.run_id, r.case_id, r.variant_id",
+            tuple(run_ids),
+        ).fetchall()
+    by_run: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for row in rows:
+        by_run[row["run_id"]].append(row)
+    counts = {}
+    for run_id, run_rows in by_run.items():
+        gone = len(_match_rows(run_rows, current, failed_only=False).missing)
+        if gone:
+            counts[run_id] = (gone, len(run_rows))
+    return counts
+
+
+def _match_rows(
+    rows: Sequence[sqlite3.Row], current: Collection[Pair], *, failed_only: bool
+) -> FailedSelection:
+    """Match a run's results to the current cases; imported path variants match by case."""
     placeholders = Counter(
         row["case_id"]
         for row in rows
@@ -199,7 +231,7 @@ def select_failed(db_path: Path, run_id: str, current: Collection[Pair]) -> Fail
     selected: list[Pair] = []
     missing: list[Pair] = []
     for row in rows:
-        if row["status"] not in ("failed", "error"):
+        if failed_only and row["status"] not in ("failed", "error"):
             continue
         pair: Pair = (row["case_id"], row["variant_id"])
         case_id, variant_id = pair

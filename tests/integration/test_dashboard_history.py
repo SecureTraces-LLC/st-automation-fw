@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -524,3 +525,68 @@ def test_a_case_that_passed_when_it_ran_again_says_the_problem_may_come_and_go(
         ).to_be_visible()
         expect(page.get_by_text("Likely flaky", exact=False)).to_have_count(0)
 
+
+def test_history_names_its_project_and_explains_other_projects_and_missing_tests(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    db_path = database_path(folders.work)
+    ensure_database(db_path)
+    seed_run(
+        db_path,
+        OWN,
+        machine=current_machine(),
+        publish_state="not published",
+        results=(
+            ("ORD-1", "", "passed"),
+            ("ORD-9", "", "failed"),
+            ("OLD-1", "", "passed"),
+            ("OLD-2", "", "passed"),
+        ),
+    )
+    seed_run(
+        db_path,
+        _PENDING,
+        started_at="2026-11-11T10:15:00Z",
+        machine=current_machine(),
+        state="passed",
+        publish_state="not published",
+        results=(("ORD-1", "", "passed"),),
+    )
+    other_root = tmp_path / "other"
+    shutil.copytree(tmp_path / "project", other_root / "project")
+    yaml = other_root / "project/automation.yaml"
+    yaml.write_text(
+        yaml.read_text(encoding="utf-8").replace("name: History", "name: Other"), encoding="utf-8"
+    )
+    _publish(
+        other_root,
+        Folders(folders.output_root, folders.output, other_root / "work"),
+        TEAM,
+    )
+    with _serve(tmp_path, folders) as url:
+        # Opening Cases saves the project's test list, which History compares runs with.
+        page.goto(f"{url}/cases")
+        expect(page.get_by_role("status")).to_contain_text("cases loaded", timeout=_TIMEOUT)
+        _open_history(page, url, "Showing runs 1 to 2 of 2")
+        expect(page.get_by_text("Results for History", exact=True)).to_be_visible()
+        missing = page.get_by_role("article").filter(has_text=f"Run ID: {OWN}")
+        expect(
+            missing.get_by_text(
+                "3 of the 4 tests in this run are no longer in this project. You can look at the "
+                "results, but those tests cannot be run again from here."
+            )
+        ).to_be_visible()
+        present = page.get_by_role("article").filter(has_text=f"Run ID: {_PENDING}")
+        expect(present.get_by_text("no longer in this project")).to_have_count(0)
+
+        page.get_by_role("button", name="Refresh history").click()
+        expect(page.get_by_role("status")).to_contain_text("Showing runs", timeout=_TIMEOUT)
+        expect(
+            page.get_by_text(
+                "This run belongs to another project, so it is not shown here. "
+                "Open that project to see it.",
+                exact=False,
+            )
+        ).to_be_visible()
+        expect(page.get_by_text("share it again", exact=False)).to_have_count(0)
+        _check_wide_and_narrow(page)

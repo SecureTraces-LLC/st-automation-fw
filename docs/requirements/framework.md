@@ -829,7 +829,7 @@ inside this path. Discovery skips entries whose names fail the month or run ID f
 | Import issue | Cause |
 |---|---|
 | `syncing` | `COMPLETE` or a required file is missing, a file cannot be read, or a listed file has a different size or hash |
-| `damaged` | A path, schema, project, ID, month or text is invalid |
+| `damaged` | A path, schema, project, ID, month or text is invalid. A run whose `run.json` names another project keeps this state, with the reason `Run belongs to another project` (`publish.OTHER_PROJECT_REASON`) kept apart from `Run id does not match its folder` |
 | `conflict` | The run ID already exists with different content |
 
 Import issues are listed in `published_run_issues`. Import uses the run ID and repeating it changes nothing.
@@ -1072,6 +1072,17 @@ HTTP client to keep cookies from passing between apps or environments.
 - The page lists finished local and imported runs newest first, 20 per page. Each row shows the time in the
   machine's time zone, state, environment, machine, source, counts by status, publish state and reason for any
   missing Allure report. Import problems ("syncing", "damaged" and "conflict") appear separately.
+- Under the heading, "Results for <project name>" names the project whose history is shown. Runs are matched
+  to a project by the `name` in `automation.yaml`; two copies of a project with the same name share one history
+  and cannot be told apart.
+- A shared run that belongs to another project is listed under the import problems as "This run belongs to
+  another project, so it is not shown here. Open that project to see it." Other damaged runs keep their advice
+  to ask the person who ran it to share it again.
+- A run whose tests are no longer all in the project says, for example, "3 of the 4 tests in this run are no
+  longer in this project. You can look at the results, but those tests cannot be run again from here." The
+  comparison uses the test list the Cases page last saved and the same matching as "Run failed cases again"
+  (`history_store.missing_tests` and `select_failed` share it, including imported path variants). The list is
+  read once per page, off the event loop. When it cannot be read, or was never saved, no run shows the note.
 - The source reads "Ran on this computer" when the run's machine is this computer, "Ran on <machine>" for a run
   restored from another computer's backup, and "Imported from <machine>" for an imported run.
 - The platform's opener opens reports and traces as files with an allowlisted environment and no shell. The

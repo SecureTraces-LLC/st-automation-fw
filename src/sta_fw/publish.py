@@ -84,6 +84,10 @@ class PublishOutcome:
     reason: str | None = None
 
 
+# Stored as a damaged run's reason, so History can tell this case apart without a new state.
+OTHER_PROJECT_REASON = "Run belongs to another project"
+
+
 class DamagedRunError(Exception):
     """The candidate violates the published format or a path boundary."""
 
@@ -472,8 +476,10 @@ def _parse_snapshot(raw: bytes, project_name: str, month: str, run_id: str) -> P
         snapshot = PublishedRun.model_validate_json(raw)
     except ValidationError:
         raise DamagedRunError("run.json does not match the published run schema") from None
-    if snapshot.run.run_id != run_id or snapshot.project != project_name:
-        raise DamagedRunError("Run id or project does not match its folder")
+    if snapshot.run.run_id != run_id:
+        raise DamagedRunError("Run id does not match its folder")
+    if snapshot.project != project_name:
+        raise DamagedRunError(OTHER_PROJECT_REASON)
     return snapshot
 
 

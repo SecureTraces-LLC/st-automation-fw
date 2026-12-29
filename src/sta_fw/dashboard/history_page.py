@@ -15,12 +15,14 @@ from nicegui import run, ui
 from sta_fw.cleanup import CleanupError, CleanupPlan, CleanupScope, apply_cleanup, plan_cleanup
 from sta_fw.config import Project
 from sta_fw.dashboard.auto_retry import flaky_cases
-from sta_fw.dashboard.catalogue_store import load_cases_snapshot
+from sta_fw.dashboard.catalogue_store import load_cases_snapshot, read_current_cases
 from sta_fw.dashboard.display import format_case_counts, format_local_time, hide_paths
 from sta_fw.dashboard.history_store import (
     HistoryFileError,
     HistoryRun,
     HistorySnapshot,
+    ImportIssue,
+    missing_tests,
     prepare_report_to_open,
     read_history,
     resolve_allure_report,
@@ -60,7 +62,7 @@ from sta_fw.database import DatabaseError, database_path
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.folders import Folders, downloads_folder
 from sta_fw.masking import Masker
-from sta_fw.publish import import_published_runs
+from sta_fw.publish import OTHER_PROJECT_REASON, import_published_runs
 from sta_fw.runs import current_machine
 
 _PAGE_SIZE = 20
@@ -89,6 +91,10 @@ _IMPORT_ADVICE = {
         "the shared folder."
     ),
 }
+_OTHER_PROJECT = "Belongs to another project"
+_OTHER_PROJECT_ADVICE = (
+    "This run belongs to another project, so it is not shown here. Open that project to see it."
+)
 _PANEL_CLASS = "sta-panel w-full"
 
 
@@ -101,6 +107,18 @@ class _HistoryView:
     sync_failed: bool
     masker: Masker
     failed_cases: dict[str, tuple[FailedCase, ...]]
+    missing_tests: dict[str, tuple[int, int]]
+
+
+def missing_tests_by_run(db_path: Path, run_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """Runs with tests no longer in the saved test list; none when that list cannot be read."""
+    try:
+        cases = read_current_cases(db_path)
+        if not cases:
+            return {}
+        return missing_tests(db_path, run_ids, {(case.case_id, case.variant_id) for case in cases})
+    except sqlite3.Error, OSError:
+        return {}
 
 
 def _load_view(project_root: Path, page: int, *, sync: bool) -> _HistoryView:
@@ -125,7 +143,33 @@ def _load_view(project_root: Path, page: int, *, sync: bool) -> _HistoryView:
         if entry.can_rerun:
             flaky = flaky_cases(sources.db_path, entry.run_id)
             failed[entry.run_id] = read_failed_cases(sources.db_path, entry, flaky)
-    return _HistoryView(project, folders, snapshot, available, sync_failed, sources.masker, failed)
+    missing = missing_tests_by_run(sources.db_path, [entry.run_id for entry in snapshot.runs])
+    return _HistoryView(
+        project, folders, snapshot, available, sync_failed, sources.masker, failed, missing
+    )
+
+
+def _issue_text(masker: Masker, issue: ImportIssue) -> str:
+    where = f"({issue.month}/{issue.run_id})"
+    if issue.reason == OTHER_PROJECT_REASON:
+        return masker.mask_whole(f"{_OTHER_PROJECT} {where}. {_OTHER_PROJECT_ADVICE}")
+    status = _IMPORT_STATUS.get(issue.state, issue.state.capitalize())
+    advice = _IMPORT_ADVICE.get(issue.state, "")
+    return masker.mask_whole(f"{status} {where}. {advice} Details: {issue.reason}").replace(
+        "  ", " "
+    )
+
+
+def _missing_tests_text(gone: int, total: int) -> str:
+    if total == 1:
+        return (
+            "The test in this run is no longer in this project. You can look at the results, "
+            "but it cannot be run again from here."
+        )
+    return (
+        f"{gone} of the {total} tests in this run are no longer in this project. You can look at "
+        "the results, but those tests cannot be run again from here."
+    )
 
 
 def _folder_count(count: int, kind: str = "run") -> str:
@@ -193,6 +237,8 @@ class _HistoryPage:
     def build(self) -> None:
         with ui.element("div").classes("sta-page"):
             page_heading("History", "Review past runs, open reports, or run failed cases again.")
+            self.project_line = ui.label("").classes("font-semibold")
+            self.project_line.set_visibility(False)
             with ui.row().classes("items-center gap-3"):
                 self.refresh_button = ui.button("Refresh history", on_click=self.sync_history)
                 self.cleanup_button = ui.button("Clean up", on_click=self.open_cleanup).props(
@@ -266,9 +312,10 @@ class _HistoryPage:
             if self.status.is_deleted:
                 return
             self.view = view
-            set_project_title(
-                self.title, view.masker.mask_whole(view.project.settings.name), "History"
-            )
+            project_name = view.masker.mask_whole(view.project.settings.name)
+            set_project_title(self.title, project_name, "History")
+            self.project_line.set_text(f"Results for {project_name}")
+            self.project_line.set_visibility(True)
             self.render_runs(view)
             snapshot = view.snapshot
             offset = snapshot.page * _PAGE_SIZE
@@ -297,16 +344,9 @@ class _HistoryPage:
         if snapshot.issues:
             with self.issues_box:
                 heading("Problems opening shared runs", 3)
-                text_list(
-                    [
-                        view.masker.mask_whole(
-                            f"{_IMPORT_STATUS.get(issue.state, issue.state.capitalize())}"
-                            f" ({issue.month}/{issue.run_id}). "
-                            f"{_IMPORT_ADVICE.get(issue.state, '')} Details: {issue.reason}"
-                        ).replace("  ", " ")
-                        for issue in snapshot.issues
-                    ]
-                ).classes("break-words w-full")
+                text_list([_issue_text(view.masker, issue) for issue in snapshot.issues]).classes(
+                    "break-words w-full"
+                )
         with self.runs_box:
             for entry in snapshot.runs:
                 self.render_run(view, entry)
@@ -339,6 +379,10 @@ class _HistoryPage:
             ui.label(f"Cases: {format_case_counts(entry.counts)}")
             ui.label(_SHARING_STATUS.get(entry.publish_state, entry.publish_state))
             ui.label(f"Run ID: {entry.run_id}").classes("sta-mono sta-detail")
+            if entry.run_id in view.missing_tests:
+                ui.label(_missing_tests_text(*view.missing_tests[entry.run_id])).classes(
+                    "break-words"
+                )
             with ui.row().classes("items-center gap-2"):
                 if entry.publish_state == "published" and entry.publication_issue:
                     ui.label("See Problems opening shared runs for details about this report.")

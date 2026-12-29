@@ -17,6 +17,7 @@ import pytest
 from sta_fw.dashboard import history_store
 from sta_fw.dashboard.history_store import (
     HistoryFileError,
+    missing_tests,
     prepare_report_to_open,
     read_history,
     read_history_run,
@@ -28,9 +29,14 @@ from sta_fw.dashboard.history_store import (
 from sta_fw.database import connect_database, database_path, ensure_database
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.folders import Folders
-from sta_fw.publish import STAGED_DIRNAME
+from sta_fw.publish import (
+    OTHER_PROJECT_REASON,
+    STAGED_DIRNAME,
+    DamagedRunError,
+    read_run_manifest,
+)
 from sta_fw.published_run import PublishedFile, PublishedRun, insert_run_snapshot, read_run_snapshot
-from sta_fw.runs import run_files_dir
+from sta_fw.runs import run_files_dir, run_month
 
 OWN = "20261110T101500Z_HOST_aaaaaa"
 TEAM = "20261216T101500Z_TEAM_bbbbbb"
@@ -513,3 +519,37 @@ def test_one_finished_run_reads_like_its_history_row(tmp_path: Path) -> None:
     assert read_history_run(db_path, OWN) == read_history(db_path).runs[0]
     assert read_history_run(db_path, RUNNING) is None
     assert read_history_run(db_path, TEAM) is None
+
+
+def test_missing_tests_counts_only_runs_whose_tests_left_the_project(tmp_path: Path) -> None:
+    db_path = database_path(tmp_path / "work")
+    ensure_database(db_path)
+    seed_run(db_path, OWN, results=RESULTS)
+    seed_run(db_path, TEAM, source="imported", results=(("ORD-1", "", "passed"),))
+    every = {(case, variant) for case, variant, _ in RESULTS}
+
+    assert missing_tests(db_path, [OWN, TEAM], every) == {}
+    assert missing_tests(db_path, [OWN, TEAM], every - {("ORD-3", ""), ("ORD-2", "large")}) == {
+        OWN: (2, 7)
+    }
+    assert missing_tests(db_path, [OWN, TEAM], set()) == {OWN: (7, 7), TEAM: (1, 1)}
+    assert missing_tests(db_path, [], every) == {}
+
+
+def test_a_run_from_another_project_is_told_apart_from_a_damaged_one(
+    folders: Folders, history_db: Path
+) -> None:
+    published = run_files_dir(folders.output, TEAM)
+    _write(published / "report.html")
+    _accept_manifest(history_db, published, allure=False)
+    manifest = published / "run.json"
+    month = run_month(TEAM)
+
+    with pytest.raises(DamagedRunError) as other:
+        read_run_manifest(manifest, "Another project", month, TEAM, base=published)
+    assert str(other.value) == OTHER_PROJECT_REASON
+    with pytest.raises(DamagedRunError) as moved:
+        read_run_manifest(
+            manifest, "Project", month, "20261216T101500Z_TEAM_zzzzzz", base=published
+        )
+    assert str(moved.value) == "Run id does not match its folder"

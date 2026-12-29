@@ -14,11 +14,14 @@ from nicegui import run, ui
 
 from sta_fw.dashboard.insights_store import (
     DEFAULT_RUN_LIMIT,
+    FLAKY_MIN_FLIPS,
     MAX_RUN_LIMIT,
+    FlakyCase,
     InsightRange,
     InsightSlice,
     SliceKind,
     read_environments,
+    read_flaky_cases,
     read_insights,
 )
 from sta_fw.dashboard.sources import (
@@ -120,6 +123,7 @@ class _InsightsPage:
         if not self.reading:
             self.results.clear()
             self.details.clear()
+            self.flaky.clear()
             self.status.set_text(_FILTERS_EDITED)
 
     def build(self) -> None:
@@ -171,6 +175,7 @@ class _InsightsPage:
             ui.button("Apply filters", on_click=self.refresh)
         self.results = ui.element("div").classes("sta-section sta-empty-group")
         self.details = ui.element("div").classes("sta-empty-group")
+        self.flaky = ui.element("section").classes("sta-section sta-empty-group")
 
     def environment_options(self) -> list[tuple[str, str]]:
         return [
@@ -197,6 +202,7 @@ class _InsightsPage:
             element.props["value"] = applied[name]
         self.results.clear()
         self.details.clear()
+        self.flaky.clear()
         kind = _DIMENSIONS.get(applied["kind"], "area")
         try:
             period = self.period()
@@ -221,6 +227,13 @@ class _InsightsPage:
                 read_insights,
                 self.path,
                 kind,
+                period,
+                environment=self.environments.get(applied["environment"]),
+                limit=limit,
+            )
+            flaky = await run.io_bound(
+                read_flaky_cases,
+                self.path,
                 period,
                 environment=self.environments.get(applied["environment"]),
                 limit=limit,
@@ -255,7 +268,30 @@ class _InsightsPage:
             self.status.set_text(f"These runs have no {missing.get(kind, 'recorded cases')}.")
             return
         self.render_table(snapshot.slices, kind, limit)
+        self.render_flaky(flaky, limit)
         self.status.set_text(f"Showing {len(snapshot.slices)} groups by {kind}.")
+
+    def render_flaky(self, cases: tuple[FlakyCase, ...], limit: int) -> None:
+        with self.flaky:
+            title = heading("Flaky cases", 3)
+            self.flaky.props["aria-labelledby"] = title.html_id
+            ui.label(
+                f"Cases whose result flipped between passed and failed at least {FLAKY_MIN_FLIPS} "
+                f"times in their last {limit} runs. A flaky case may fail for reasons other than "
+                "the app, such as timing or test data."
+            ).classes("sta-detail")
+            if not cases:
+                ui.label("No flaky cases in these runs.")
+                return
+            items = [
+                self.mask(
+                    f"{case.title} ({case.case_id}) · {case.flips} flips · "
+                    f"{case.passed} of {case.attempted} passed · "
+                    f"latest {case.latest_status}"
+                )
+                for case in cases
+            ]
+            text_list(items).classes("sta-cell-wrap")
 
     def render_table(self, slices: tuple[InsightSlice, ...], kind: SliceKind, limit: int) -> None:
         caption = f"Results by {kind}"

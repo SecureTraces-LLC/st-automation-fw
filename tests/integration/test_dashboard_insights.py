@@ -401,3 +401,47 @@ def test_slice_and_case_pages_bound_the_render_with_full_totals(
         assert_accessible(page)
         cases.get_by_role("button", name="Previous").click()
         expect(page.get_by_role("listitem")).to_have_count(50)
+
+
+def _seed_flaky_case(work: Path, statuses: list[str]) -> None:
+    db_path = database_path(work)
+    ensure_database(db_path)
+    with closing(connect_database(db_path)) as conn:
+        for days_ago, status in zip(range(len(statuses), 0, -1), statuses, strict=True):
+            started = datetime.now(UTC) - timedelta(days=days_ago)
+            run_id = started.strftime("%Y%m%dT%H%M%SZ") + "_HOST_flaky1"
+            conn.execute(
+                "INSERT INTO runs (run_id, started_at, finished_at, state, environment, source, "
+                "machine, user_name, parallel_limit, browser, framework_version) "
+                "VALUES (?, ?, ?, ?, 'qa', 'imported', 'host', 'tester', 1, 'chromium', '0')",
+                (
+                    run_id,
+                    format_utc_timestamp(started),
+                    format_utc_timestamp(started + timedelta(minutes=1)),
+                    status,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO results (run_id, case_id, status, area, workflow, scenario, "
+                "area_title, workflow_title, scenario_title, case_title) "
+                "VALUES (?, 'ORD-9', ?, 'sales', 'orders', 'checkout', "
+                "'Sales', 'Orders', 'Checkout', 'Pay by card')",
+                (run_id, status),
+            )
+
+
+def test_insights_lists_a_case_that_keeps_flipping_as_flaky(
+    page: Page, project: Path, tmp_path: Path
+) -> None:
+    work = tmp_path / "work"
+    _seed_flaky_case(work, ["passed", "failed", "passed", "failed"])
+
+    with _running_dashboard(project, tmp_path / "output", work, tmp_path / "server.log") as port:
+        page.goto(f"http://127.0.0.1:{port}/insights")
+        flaky = page.get_by_role("region", name="Flaky cases")
+
+        expect(flaky.get_by_role("listitem")).to_have_text(
+            ["Pay by card (ORD-9) · 3 flips · 2 of 4 passed · latest failed"],
+            timeout=15_000,
+        )
+        assert_accessible(page)

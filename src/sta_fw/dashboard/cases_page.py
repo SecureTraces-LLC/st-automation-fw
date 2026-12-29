@@ -291,9 +291,17 @@ class _CasesPage:
     def apply_filter(self, case_filter: CaseFilter) -> None:
         self.case_filter = case_filter
         self.invalidate_summary("the filter changed")
+        shown = filter_cases(self.cases, self.case_filter)
+        # Only what the list shows can run, so a filter lets go of the cases it hides.
+        visible = {case.pair for case in shown}
+        hidden = len(ordered_selection(self.cases, self.selected - visible))
+        self.selected &= visible
         self.render_tree()
-        shown = len(filter_cases(self.cases, self.case_filter))
-        self.set_status(f"{cases_text(shown)} shown after filtering.")
+        status = f"{cases_text(len(shown))} shown after filtering."
+        if hidden:
+            noun = "selected case is" if hidden == 1 else "selected cases are"
+            status += f" {hidden} {noun} hidden now and no longer selected."
+        self.set_status(status)
 
     def toggle_tag(self, tag: str, event: ValueChangeEventArguments[bool | None]) -> None:
         tags = set(self.case_filter.tags)

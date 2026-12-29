@@ -522,6 +522,28 @@ def test_run_selected_waits_for_a_case_and_select_all_turns_into_clear(
     expect(page.get_by_role("button", name="Select all shown")).to_be_visible()
 
 
+def test_a_filter_lets_go_of_the_selected_cases_it_hides(page: Page, dashboard: _Dashboard) -> None:
+    _open_cases(page, dashboard)
+    page.get_by_role("button", name="Select all shown").click()
+    expect(page.get_by_text("7 cases selected")).to_be_visible()
+
+    page.get_by_role("checkbox", name="smoke", exact=True).click()
+
+    expect(page.get_by_role("status")).to_have_text(
+        "4 cases shown after filtering. 3 selected cases are hidden now and no longer selected."
+    )
+    expect(page.get_by_text("4 cases selected")).to_be_visible()
+    expect(page.get_by_role("button", name="Clear selection")).to_be_visible()
+
+    page.get_by_role("checkbox", name="smoke", exact=True).click()
+
+    expect(page.get_by_role("status")).to_have_text("7 cases shown after filtering.")
+    expect(page.get_by_text("4 cases selected")).to_be_visible()
+    expect(page.get_by_role("checkbox", name="Empty cart (ORD-3)")).to_have_attribute(
+        "aria-checked", "false"
+    )
+
+
 _LOST_OUTPUT_FILES = {
     "pytest.ini": "[pytest]\n",
     # pytest's controller ends once the case has run, before it records the run's end, so the

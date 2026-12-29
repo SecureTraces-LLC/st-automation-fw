@@ -292,7 +292,7 @@ def test_production_environment_blocks_start_and_lists_the_cases(
     )
     expect(page.get_by_role("status").first).to_have_text("7 cases loaded")
     assert_readable_text(page)
-    expect(page.get_by_text("Browser recordings (traces) stay on this computer.")).to_be_visible()
+    expect(page.get_by_text("Browser recordings stay on this computer.")).to_be_visible()
     expect(page.get_by_text(_SCREENSHOTS_NOTE)).to_be_visible()
     expect(page.get_by_role("button", name="Start run")).to_be_enabled()
 
@@ -847,8 +847,8 @@ def test_review_run_browser_modes_suite_default_and_my_browser_controls(
         expect(page.get_by_text(MY_BROWSER_ONE_AT_A_TIME)).to_be_visible()
         expect(
             page.get_by_text(
-                "Cases run in your own Edge or Chrome. Traces and screenshots of failed cases can "
-                "hold your own sessions."
+                "Cases run in your own Edge or Chrome. Browser recordings and screenshots of "
+                "failed cases can hold your own sessions."
             )
         ).to_be_visible()
         expect(limit_input).to_have_value("1")

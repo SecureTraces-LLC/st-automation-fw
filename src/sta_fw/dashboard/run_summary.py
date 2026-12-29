@@ -50,7 +50,7 @@ from sta_fw.runner import (
 from sta_fw.runs import is_run_id
 
 _LOG = logging.getLogger(__name__)
-_TRACES_NOTE = "Browser recordings (traces) stay on this computer."
+_TRACES_NOTE = "Browser recordings stay on this computer."
 _SCREENSHOTS_NOTE = "Screenshots of failures are shared in the output folder."
 _SHOWN_NOTE = (
     "The browser shows while cases run. When a sign-in needs a person (a code, a passkey or a "
@@ -62,8 +62,8 @@ _SIGN_IN_PROFILE_NOTE = (
     "once; close it before you start the run."
 )
 _MY_BROWSER_SESSIONS_NOTE = (
-    "Cases run in your own Edge or Chrome. Traces and screenshots of failed cases can hold your "
-    "own sessions."
+    "Cases run in your own Edge or Chrome. Browser recordings and screenshots of failed cases can "
+    "hold your own sessions."
 )
 _SIGN_IN_POLL_INTERVAL_S = 1.0
 

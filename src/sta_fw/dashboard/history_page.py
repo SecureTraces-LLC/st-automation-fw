@@ -87,8 +87,8 @@ _IMPORT_ADVICE = {
         "person who ran it to share it again."
     ),
     "conflict": (
-        "Two different runs in the shared folder have the same ID. Ask a QA engineer to check "
-        "the shared folder."
+        "Two different runs in the shared folder have the same ID. Ask the person who maintains "
+        "these tests to check the shared folder."
     ),
 }
 _OTHER_PROJECT = "Belongs to another project"

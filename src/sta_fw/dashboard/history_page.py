@@ -149,6 +149,30 @@ def _focus_heading(element: ui.element) -> None:
     focus(element)
 
 
+async def open_run_file(
+    resolve: Callable[[], Path],
+    opener: Callable[[Path], None],
+    set_status: Callable[[str], None],
+) -> None:
+    """Open a run's file with this computer's app, off the event loop, and say how it went."""
+
+    def open_from_disk() -> None:
+        opener(resolve())
+
+    try:
+        await run.io_bound(open_from_disk)
+    except FileNotFoundError:
+        set_status("Could not find the file. Refresh history before trying again.")
+    except PathOutsideBaseError, HistoryFileError, ValueError:
+        set_status(
+            "Could not verify or find this run file. Refresh history for the latest details."
+        )
+    except OSError:
+        set_status("Could not open the file. Check that this computer has an app that can open it.")
+    else:
+        set_status("Asked this computer to open the file.")
+
+
 class _HistoryPage:
     def __init__(
         self,
@@ -589,23 +613,7 @@ class _HistoryPage:
         return button
 
     async def open_file(self, resolve: Callable[[], Path]) -> None:
-        def open_from_disk() -> None:
-            self.file_opener(resolve())
-
-        try:
-            await run.io_bound(open_from_disk)
-        except FileNotFoundError:
-            self.set_status("Could not find the file. Refresh history before trying again.")
-        except PathOutsideBaseError, HistoryFileError, ValueError:
-            self.set_status(
-                "Could not verify or find this run file. Refresh history for the latest details."
-            )
-        except OSError:
-            self.set_status(
-                "Could not open the file. Check that this computer has an app that can open it."
-            )
-        else:
-            self.set_status("Asked this computer to open the file.")
+        await open_run_file(resolve, self.file_opener, self.set_status)
 
     async def rerun_failed(self, entry: HistoryRun, opener: ui.button) -> None:
         if self.busy or self.view is None:

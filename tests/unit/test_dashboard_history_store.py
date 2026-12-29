@@ -19,6 +19,7 @@ from sta_fw.dashboard.history_store import (
     HistoryFileError,
     prepare_report_to_open,
     read_history,
+    read_history_run,
     resolve_allure_report,
     resolve_report,
     resolve_trace,
@@ -501,3 +502,14 @@ def test_open_rejects_report_bytes_changed_after_the_path_check(
     with pytest.raises(HistoryFileError, match="do not match their manifest"):
         prepare_report_to_open(folders, team, "Project", allure=allure)
     assert list(private.iterdir()) == []
+
+
+def test_one_finished_run_reads_like_its_history_row(tmp_path: Path) -> None:
+    db_path = database_path(tmp_path / "work")
+    ensure_database(db_path)
+    seed_run(db_path, OWN, results=RESULTS)
+    seed_run(db_path, RUNNING, state="running")
+
+    assert read_history_run(db_path, OWN) == read_history(db_path).runs[0]
+    assert read_history_run(db_path, RUNNING) is None
+    assert read_history_run(db_path, TEAM) is None

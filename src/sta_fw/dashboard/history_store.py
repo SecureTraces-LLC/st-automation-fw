@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -94,6 +94,36 @@ def _saved_traces(conn: sqlite3.Connection, runs: Collection[sqlite3.Row]) -> di
     return traces
 
 
+_FINISHED_RUNS = (
+    "SELECT runs.*, EXISTS (SELECT 1 FROM published_run_issues AS issue"
+    " WHERE issue.run_id = runs.run_id AND issue.month ="
+    " substr(runs.run_id, 1, 4) || '-' || substr(runs.run_id, 5, 2)) AS publication_issue,"
+    " EXISTS (SELECT 1 FROM results WHERE results.run_id = runs.run_id"
+    " AND results.status IN ('failed', 'error')) AS can_rerun"
+    " FROM runs WHERE state != 'running' AND finished_at IS NOT NULL"
+)
+
+
+def _history_run(row: sqlite3.Row, traces: Iterable[str]) -> HistoryRun:
+    stamp = datetime.fromisoformat(row["started_at"])
+    return HistoryRun(
+        run_id=row["run_id"],
+        started_at=stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp,
+        state=row["state"],
+        selection=row["selection"],
+        environment=row["environment"],
+        machine=row["machine"],
+        source=row["source"],
+        counts=tuple((label, row[column]) for label, column in _COUNTS),
+        publish_state=row["publish_state"],
+        allure_reason=row["allure_report_reason"],
+        traces=tuple(dict.fromkeys(traces)),
+        publication_issue=bool(row["publication_issue"]),
+        can_rerun=bool(row["can_rerun"]),
+        run_json_sha256=row["run_json_sha256"],
+    )
+
+
 def read_history(db_path: Path, *, page: int = 0, size: int = 20) -> HistorySnapshot:
     if size < 1:
         raise ValueError("History page size must be positive")
@@ -109,13 +139,8 @@ def read_history(db_path: Path, *, page: int = 0, size: int = 20) -> HistorySnap
         )
         page = min(max(0, page), max(0, (total - 1) // size))
         rows = conn.execute(
-            "SELECT runs.*, EXISTS (SELECT 1 FROM published_run_issues AS issue"
-            " WHERE issue.run_id = runs.run_id AND issue.month ="
-            " substr(runs.run_id, 1, 4) || '-' || substr(runs.run_id, 5, 2)) AS publication_issue,"
-            " EXISTS (SELECT 1 FROM results WHERE results.run_id = runs.run_id"
-            " AND results.status IN ('failed', 'error')) AS can_rerun"
-            " FROM runs WHERE state != 'running' AND finished_at IS NOT NULL"
-            " ORDER BY utc_timestamp(started_at) DESC, run_id DESC LIMIT ? OFFSET ?",
+            _FINISHED_RUNS
+            + " ORDER BY utc_timestamp(started_at) DESC, run_id DESC LIMIT ? OFFSET ?",
             (size, page * size),
         ).fetchall()
         traces = _saved_traces(conn, rows)
@@ -126,28 +151,20 @@ def read_history(db_path: Path, *, page: int = 0, size: int = 20) -> HistorySnap
                 " ORDER BY month DESC, run_id DESC"
             )
         )
-    runs = []
-    for row in rows:
-        stamp = datetime.fromisoformat(row["started_at"])
-        runs.append(
-            HistoryRun(
-                run_id=row["run_id"],
-                started_at=stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp,
-                state=row["state"],
-                selection=row["selection"],
-                environment=row["environment"],
-                machine=row["machine"],
-                source=row["source"],
-                counts=tuple((label, row[column]) for label, column in _COUNTS),
-                publish_state=row["publish_state"],
-                allure_reason=row["allure_report_reason"],
-                traces=tuple(dict.fromkeys(traces.get(row["run_id"], ()))),
-                publication_issue=bool(row["publication_issue"]),
-                can_rerun=bool(row["can_rerun"]),
-                run_json_sha256=row["run_json_sha256"],
-            )
-        )
-    return HistorySnapshot(tuple(runs), issues, page, total)
+    runs = tuple(_history_run(row, traces.get(row["run_id"], ())) for row in rows)
+    return HistorySnapshot(runs, issues, page, total)
+
+
+def read_history_run(db_path: Path, run_id: str) -> HistoryRun | None:
+    """One finished run as History shows it, or None while it runs or when it is unknown."""
+    if not check_database_files(db_path):
+        return None
+    with closing(connect_readonly(db_path)) as conn:
+        row = conn.execute(_FINISHED_RUNS + " AND run_id = ?", (run_id,)).fetchone()
+        if row is None:
+            return None
+        traces = _saved_traces(conn, [row])
+    return _history_run(row, traces.get(run_id, ()))
 
 
 @dataclass(frozen=True)

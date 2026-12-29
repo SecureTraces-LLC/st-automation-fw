@@ -317,11 +317,11 @@ def build_dashboard(
 
     @ui.page("/run")
     def current_run() -> None:
-        render_run_page(project_root, render_shell, None, folder_opener)
+        render_run_page(project_root, render_shell, None, open_artifact_file)
 
     @ui.page("/run/{run_id}")
     def run_by_id(run_id: str) -> None:
-        render_run_page(project_root, render_shell, run_id, folder_opener)
+        render_run_page(project_root, render_shell, run_id, open_artifact_file)
 
     @ui.page("/history")
     def history() -> None:

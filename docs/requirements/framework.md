@@ -1059,7 +1059,9 @@ HTTP client to keep cookies from passing between apps or environments.
 - Stop is available for an active run this dashboard started, including after a page reload. If Stop fails, the
   page announces the failure and keeps Stop available while the run continues. When processes of a stopped run
   survive the final clean-up, the end note says "Some processes of this run could not be stopped".
-- When a run has finished, the page offers "Open run folder" (the run's local folder) and "See it in History".
+- When a run has finished, the page offers "See it in History" and, once the run's report has been written
+  (after the cases finish, while the run is finalised), "Open run report". It opens the report the same way
+  History does, through `history_store.prepare_report_to_open`.
   When the dashboard starts an automatic retry of the run's failed cases, the page links to it.
 - The final status line shows the starter's masked backup note or falls back to the note in history, which survives
   a dashboard restart. It also shows why the dashboard could not record a run's end if it started that run.

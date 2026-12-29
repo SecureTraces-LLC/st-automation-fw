@@ -972,3 +972,49 @@ def test_open_sign_in_browser_disables_controls_until_closed(page: Page, tmp_pat
         assert "http://127.0.0.1:9" in command
     finally:
         done_flag.touch()
+
+
+def test_a_finished_run_offers_its_report_and_opens_it_like_history(
+    page: Page, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    for rel_path, content in _FILES.items():
+        target = project / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    opened = tmp_path / "opened.txt"
+    opener = tmp_path / "opener.py"
+    opener.write_text(
+        "from pathlib import Path\n"
+        "def open_file(path):\n"
+        f"    Path({str(opened)!r}).write_text(str(path), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    with _running_dashboard(
+        project,
+        tmp_path / "output",
+        tmp_path / "work",
+        tmp_path / "server.log",
+        file_opener_script=opener,
+    ) as port:
+        page.goto(f"http://127.0.0.1:{port}/cases")
+        expect(page.get_by_role("status")).to_contain_text("cases loaded", timeout=_LOAD_TIMEOUT_MS)
+        page.get_by_role("checkbox", name="Send invoice (INV-2)").click()
+        page.get_by_role("button", name="Run selected").click()
+        page.get_by_role("button", name="Start run").click()
+        expect(page).to_have_url(re.compile(r"/run/[^/]+$"), timeout=_LOAD_TIMEOUT_MS)
+        run_id = _run_id_from_url(page)
+        expect(page.get_by_role("status")).to_contain_text(
+            "The run passed.", timeout=_RUN_TIMEOUT_MS
+        )
+        report_button = page.get_by_role("button", name="Open run report")
+        expect(report_button).to_be_visible(timeout=_RUN_TIMEOUT_MS)
+        expect(page.get_by_role("link", name="See it in History")).to_be_visible()
+        expect(page.get_by_role("button", name="Open run folder")).to_have_count(0)
+        assert_accessible(page)
+
+        report_button.click()
+        expect(page.get_by_role("status")).to_have_text("Asked this computer to open the file.")
+        report = Path(opened.read_text(encoding="utf-8"))
+        assert report.name == "report.html"
+        assert run_id in report.read_text(encoding="utf-8")

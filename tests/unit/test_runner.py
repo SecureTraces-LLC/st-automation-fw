@@ -14,8 +14,8 @@ import pytest
 from nicegui import app as nicegui_app
 from nicegui import ui
 
-from sta_fw import runner
-from sta_fw.backup import BackupError
+from sta_fw import run_claims, runner
+from sta_fw.backup_files import BackupError
 from sta_fw.browser_modes import MY_BROWSER_ONE_AT_A_TIME, PROFILE_STATE_FILENAME
 from sta_fw.config import BrowserMode, EnvironmentConfig, Project, ProjectSettings
 from sta_fw.dashboard import app as dashboard_app
@@ -28,21 +28,19 @@ from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import Masker
 from sta_fw.processes import ProcessTree
 from sta_fw.recorder import RunMetadata, RunRecorder
-from sta_fw.runlock import RunLock
-from sta_fw.runner import (
-    RunningRun,
+from sta_fw.run_request import (
     RunRequest,
     RunStartError,
     _checked_parallel_limit,
-    _tail_text,
     caller_environment,
     child_run_environment,
     effective_browser_mode,
     match_selection,
     pytest_command,
     shown_browser,
-    start_run,
 )
+from sta_fw.runlock import RunLock
+from sta_fw.runner import RunningRun, _tail_text, start_run
 from sta_fw.runs import run_files_dir
 from sta_fw.selection import PathEntry, Suite
 
@@ -725,7 +723,7 @@ def test_start_run_names_the_run_this_process_is_starting(
 ) -> None:
     root = _write_project(tmp_path / "project")
     work = tmp_path / "work"
-    monkeypatch.setattr(runner, "_CLAIMS", {runner._work_key(work): _HELD_RUN_ID})
+    monkeypatch.setattr(run_claims, "_CLAIMS", {run_claims._work_key(work): _HELD_RUN_ID})
     request = RunRequest(root, "qa", (("ORD-1", ""),), "1 case")
 
     with pytest.raises(RunStartError) as excinfo:

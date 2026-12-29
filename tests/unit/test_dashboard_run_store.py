@@ -31,8 +31,8 @@ from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import Masker
 from sta_fw.recorder import RunMetadata, RunRecorder
 from sta_fw.run_progress import EndNotes, end_notes, read_run_snapshot
+from sta_fw.run_request import RunStartError
 from sta_fw.runlock import RunLock
-from sta_fw.runner import RunStartError
 from sta_fw.runs import run_files_dir
 from tests.event_loop import run_on_own_thread
 

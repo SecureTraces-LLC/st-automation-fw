@@ -21,18 +21,13 @@ from sta_fw.database import (
     database_path,
     ensure_database,
 )
+from sta_fw.git_revision import read_git_revision
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import MASK, Masker
-from sta_fw.recorder import (
-    RunCounts,
-    RunMetadata,
-    RunRecorder,
-    close_abandoned_runs,
-    compute_run_outcome,
-    read_git_revision,
-)
+from sta_fw.recorder import RunMetadata, RunRecorder, close_abandoned_runs
 from sta_fw.recorder_plugin import _browser_mode
 from sta_fw.records import CaseRecord, CaseStatus, FailurePhase, FailureRecord, StepRecord
+from sta_fw.run_outcome import RunCounts, compute_run_outcome
 from sta_fw.runlock import RunLock
 from sta_fw.runs import run_files_dir
 

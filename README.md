@@ -254,6 +254,8 @@ st-automation-fw/
 │   ├── allure_export.py      # Allure reports for published runs
 │   ├── apps.py               # App base class, app fixtures and one browser per worker
 │   ├── backup.py             # local history backup and restore
+│   ├── backup_files.py       # backup names, errors and shared file and header helpers
+│   ├── backup_restore.py     # restore the best usable backup into a fresh work folder
 │   ├── base_page.py          # page object base class
 │   ├── blockers.py           # names captchas, browser checks, codes and passkey prompts on a page
 │   ├── browser_modes.py      # Clean browser, Sign-in profile and My browser, and the session folder
@@ -271,6 +273,7 @@ st-automation-fw/
 │   ├── desktop.py            # whether a browser window can show, and desktop notifications
 │   ├── files.py              # atomic writes and size-bounded reads
 │   ├── folders.py            # work and output folder checks
+│   ├── git_revision.py       # the project's git commit and whether it has changes
 │   ├── handover.py           # cases that wait for a person and the dashboard's Continue and Fail
 │   ├── hookspecs.py          # pytest hooks for step start, step finish and case finish
 │   ├── markers.py            # case markers, titles, catalogue entries and sorting
@@ -281,10 +284,14 @@ st-automation-fw/
 │   ├── publish.py            # run staging, publishing and import
 │   ├── published_run.py      # run.json model and validation
 │   ├── recorder.py           # history writer for runs, results and steps
+│   ├── recorder_events.py    # recording events: fallback files and writing events to history
 │   ├── recorder_plugin.py    # pytest wiring for --record and --run-id
 │   ├── records.py            # in-memory case records
 │   ├── reports/              # template for report.html
+│   ├── run_claims.py         # work folders this process has claimed for its runs
+│   ├── run_outcome.py        # a run's final state from its counts and pytest's exit code
 │   ├── run_progress.py       # run progress from the history
+│   ├── run_request.py        # run request, blocking checks, run environment and pytest command
 │   ├── runlock.py            # lock for one recorded run per work folder
 │   ├── runner.py             # start, stop and finalise runs
 │   ├── runs.py               # run IDs and run folders

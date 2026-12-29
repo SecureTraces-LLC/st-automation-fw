@@ -16,7 +16,7 @@ from sta_fw.dashboard import app as dashboard_app
 from sta_fw.dashboard import run_summary
 from sta_fw.dashboard.catalogue_store import CaseRow, PreRunSummary, prerun_summary
 from sta_fw.dashboard.run_store import RunRegistry
-from sta_fw.runner import RunRequest, RunStartError
+from sta_fw.run_request import RunRequest, RunStartError
 from tests.event_loop import run_on_own_thread
 from tests.unit.test_dashboard_catalogue_store import _project, _row
 from tests.unit.test_dashboard_run_store import _FakeRun

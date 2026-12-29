@@ -16,7 +16,8 @@ from sta_fw.folders import Folders
 from sta_fw.handover import WaitingRequest, new_waiting_key
 from sta_fw.masking import Masker
 from sta_fw.run_progress import RunSnapshot
-from sta_fw.runner import RunningRun, RunRequest, RunStartError
+from sta_fw.run_request import RunRequest, RunStartError
+from sta_fw.runner import RunningRun
 from sta_fw.setup_checks import CheckResult, CheckStatus, InstallFix
 from sta_fw.tools import TESTED_ALLURE_VERSION
 

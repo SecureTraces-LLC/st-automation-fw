@@ -25,7 +25,7 @@ from sta_fw.database import (
 from sta_fw.markers import CatalogueEntry
 from sta_fw.masking import Masker, project_masker, secret_variant_problem
 from sta_fw.recorder import RunRecorder
-from sta_fw.runner import blocking_problems, parallel_limit_bounds
+from sta_fw.run_request import blocking_problems, parallel_limit_bounds
 from sta_fw.selection import Suite, SuiteError, load_suites, resolve_suite
 
 type Pair = tuple[str, str]

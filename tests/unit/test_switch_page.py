@@ -8,7 +8,7 @@ import pytest
 from sta_fw.dashboard import switch_page
 from sta_fw.dashboard.project_switch import ProjectChoice
 from sta_fw.dashboard.run_store import RunRegistry
-from sta_fw.runner import RunStartError
+from sta_fw.run_request import RunStartError
 from tests.event_loop import run_on_own_thread
 
 _CHOICE = ProjectChoice(root=Path("/projects/billing"), name="Billing tests")

@@ -5,17 +5,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import re
-import shutil
 import sqlite3
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from sta_fw.catalogue import child_environment
 from sta_fw.database import (
     DEFAULT_BUSY_TIMEOUT_MS,
     ConnectionFactory,
@@ -28,6 +24,13 @@ from sta_fw.database import (
 from sta_fw.files import write_bytes_atomic, write_inside
 from sta_fw.markers import CatalogueEntry, scenario_from_file
 from sta_fw.masking import Masker
+from sta_fw.recorder_events import (
+    _FALLBACK_PREFIX,
+    _FALLBACK_SUFFIX,
+    _parse_fallback_events,
+    _safe_worker_id,
+    apply_event,
+)
 from sta_fw.records import (
     CaseRecord,
     FailurePhase,
@@ -36,22 +39,12 @@ from sta_fw.records import (
     RunState,
     StepRecord,
 )
+from sta_fw.run_outcome import _EXIT_INTERRUPTED, RunCounts, compute_run_outcome
 from sta_fw.runlock import run_lock_is_free
 from sta_fw.runs import SERIAL_KEYS_FILENAME, is_run_id, run_files_dir
 
 type Clock = Callable[[], datetime]
-type WhichLookup = Callable[[str], str | None]
-type GitCommandRunner = Callable[[Sequence[str], Path], subprocess.CompletedProcess[str]]
 
-_EXIT_OK = 0
-_EXIT_TESTS_FAILED = 1
-_EXIT_INTERRUPTED = 2
-_EXIT_USAGE_ERROR = 4
-_EXIT_NO_TESTS_COLLECTED = 5
-_GIT_TIMEOUT_SECONDS = 5.0
-_FALLBACK_PREFIX = "fallback_"
-_FALLBACK_SUFFIX = ".jsonl"
-_SAFE_WORKER_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _LOG = logging.getLogger(__name__)
 
 
@@ -72,178 +65,8 @@ class RunMetadata:
     browser_mode: str | None = None
 
 
-@dataclass(frozen=True)
-class RunCounts:
-    total: int = 0
-    passed: int = 0
-    failed: int = 0
-    error: int = 0
-    skipped: int = 0
-    stopped: int = 0
-    not_run: int = 0
-
-
 def _default_clock() -> datetime:
     return datetime.now(UTC)
-
-
-def _safe_worker_id(worker_id: str) -> str:
-    cleaned = _SAFE_WORKER_RE.sub("_", worker_id).strip("_")
-    return cleaned or "worker"
-
-
-def _default_git_runner(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
-        list(args),
-        cwd=cwd,
-        env=child_environment(),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=_GIT_TIMEOUT_SECONDS,
-        check=False,
-    )
-
-
-def read_git_revision(
-    project_root: Path,
-    *,
-    which: WhichLookup = shutil.which,
-    run_command: GitCommandRunner = _default_git_runner,
-) -> tuple[str | None, bool | None]:
-    git_bin = which("git")
-    if git_bin is None:
-        return None, None
-    try:
-        head = run_command([git_bin, "rev-parse", "--verify", "HEAD"], project_root)
-    except OSError, subprocess.TimeoutExpired:
-        return None, None
-    commit = head.stdout.strip()
-    if head.returncode != 0 or not commit:
-        return None, None
-    try:
-        status = run_command(
-            [git_bin, "--no-optional-locks", "status", "--porcelain"],
-            project_root,
-        )
-    except OSError, subprocess.TimeoutExpired:
-        return commit, None
-    if status.returncode != 0:
-        return commit, None
-    return commit, bool(status.stdout.strip())
-
-
-def compute_run_outcome(
-    counts: RunCounts,
-    exit_code: int,
-    *,
-    masker: Masker,
-    output_tail: str | None = None,
-    stopped: bool = False,
-    interrupted: bool | None = None,
-    collection_failed: bool = False,
-) -> tuple[RunState, str | None]:
-    if stopped:
-        return "stopped", None
-    if interrupted is True:
-        return "interrupted", None
-    if exit_code == _EXIT_USAGE_ERROR:
-        # A run refused before it could record its end (lock taken, bad selection) says why only
-        # in pytest's output, which the runner passes here.
-        if output_tail and output_tail.strip():
-            return "error", masker.mask_error(output_tail.strip())
-        return "error", "Usage error (exit code 4)"
-    if collection_failed:
-        return "error", "Collection failed"
-    if interrupted is None and exit_code == _EXIT_INTERRUPTED:
-        return "interrupted", None
-    if exit_code == _EXIT_NO_TESTS_COLLECTED:
-        return "error", "No cases were collected"
-    # xdist ends a run stopped by -x or --maxfail with exit code 2 and no message; it is judged by
-    # its cases. Ctrl-C sets interrupted, and pytest.exit() leaves its message in output_tail.
-    stopped_by_maxfail = exit_code == _EXIT_INTERRUPTED and interrupted is False and not output_tail
-    if exit_code not in (_EXIT_OK, _EXIT_TESTS_FAILED) and not stopped_by_maxfail:
-        reason = (
-            masker.mask_error(output_tail.strip())
-            if output_tail and output_tail.strip()
-            else f"pytest exited with code {exit_code}"
-        )
-        return "error", reason
-
-    if counts.failed > 0 or counts.error > 0:
-        return "failed", None
-    if counts.stopped > 0:
-        return "failed", "One or more cases stopped before finishing"
-    if counts.total == 0 or (counts.passed == 0 and counts.skipped == 0):
-        return "error", "No cases ran"
-    if counts.passed == 0 and counts.skipped > 0:
-        return "error", "Every case was skipped"
-    return "passed", None
-
-
-def _as_str(mapping: Mapping[str, object], key: str) -> str:
-    value = mapping[key]
-    if not isinstance(value, str):
-        raise ValueError(f"Expected string for {key}")
-    return value
-
-
-def _as_opt_str(mapping: Mapping[str, object], key: str) -> str | None:
-    value = mapping.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"Expected string or null for {key}")
-    return value
-
-
-def _as_int(mapping: Mapping[str, object], key: str) -> int:
-    value = mapping[key]
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"Expected integer for {key}")
-    return value
-
-
-def _as_opt_int(mapping: Mapping[str, object], key: str) -> int | None:
-    value = mapping.get(key)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"Expected integer or null for {key}")
-    return value
-
-
-def _as_str_list(mapping: Mapping[str, object], key: str) -> list[str]:
-    value = mapping.get(key, [])
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ValueError(f"Expected list of strings for {key}")
-    return list(value)
-
-
-def _as_pair_list(mapping: Mapping[str, object], key: str) -> list[tuple[str, str]]:
-    value = mapping.get(key, [])
-    if not isinstance(value, list):
-        raise ValueError(f"Expected list of pairs for {key}")
-    pairs: list[tuple[str, str]] = []
-    for item in value:
-        if (
-            not isinstance(item, list)
-            or len(item) != 2
-            or not isinstance(item[0], str)
-            or not isinstance(item[1], str)
-        ):
-            raise ValueError(f"Expected [key, value] string pair in {key}")
-        pairs.append((item[0], item[1]))
-    return pairs
-
-
-def _as_step_dicts(mapping: Mapping[str, object], key: str) -> list[dict[str, object]]:
-    value = mapping.get(key, [])
-    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
-        raise ValueError(f"Expected list of step objects for {key}")
-    return list(value)
 
 
 def _matching_failure(record: CaseRecord) -> FailureRecord | None:
@@ -272,36 +95,6 @@ def storable_text[T](value: T) -> T:
     if isinstance(value, list):
         return cast(T, [storable_text(item) for item in value])
     return value
-
-
-def _parse_fallback_line(raw_line: bytes) -> dict[str, object] | None:
-    try:
-        parsed: object = json.loads(raw_line.decode("utf-8"))
-    except UnicodeDecodeError, json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _parse_fallback_events(raw_bytes: bytes) -> tuple[list[dict[str, object]], int]:
-    """The events of a fallback file and the number of lines that are not one."""
-    # Split strictly on LF bytes: str.splitlines() also splits on U+2028/U+2029 inside JSON text.
-    lines = raw_bytes.split(b"\n")
-    events: list[dict[str, object]] = []
-    bad_lines = 0
-    for raw_line in lines[:-1]:
-        stripped = raw_line.strip(b" \t\r")
-        if not stripped:
-            continue
-        event = _parse_fallback_line(stripped)
-        if event is None:
-            bad_lines += 1
-        else:
-            events.append(event)
-    trailing = lines[-1].strip(b" \t\r")
-    # Bytes after the last LF come from a torn write; they count only if already complete JSON.
-    if trailing and (tail_event := _parse_fallback_line(trailing)) is not None:
-        events.append(tail_event)
-    return events, bad_lines
 
 
 class RunRecorder:
@@ -708,228 +501,8 @@ class RunRecorder:
         with self.fallback_path.open("ab") as handle:
             handle.write(payload)
 
-    def _apply_step_upsert(
-        self,
-        conn: sqlite3.Connection,
-        case_id: str,
-        variant_id: str,
-        step: Mapping[str, object],
-        *,
-        allow_update: bool,
-    ) -> None:
-        params = (
-            self._run_id,
-            case_id,
-            variant_id,
-            _as_int(step, "step_order"),
-            _as_str(step, "title"),
-            _as_str(step, "started_at"),
-            _as_opt_str(step, "finished_at"),
-            _as_str(step, "status"),
-            _as_opt_int(step, "eventually_attempts"),
-            _as_opt_str(step, "error_message"),
-            json.dumps(_as_str_list(step, "screenshots"), separators=(",", ":")),
-        )
-        if not allow_update:
-            conn.execute(
-                "INSERT INTO steps ("
-                "run_id, case_id, variant_id, step_order, title, started_at, "
-                "finished_at, status, eventually_attempts, error_message, screenshots"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(run_id, case_id, variant_id, step_order) DO NOTHING",
-                params,
-            )
-            return
-        conn.execute(
-            "INSERT INTO steps ("
-            "run_id, case_id, variant_id, step_order, title, started_at, "
-            "finished_at, status, eventually_attempts, error_message, screenshots"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(run_id, case_id, variant_id, step_order) DO UPDATE SET "
-            "title = excluded.title, "
-            "started_at = excluded.started_at, "
-            "finished_at = COALESCE(excluded.finished_at, steps.finished_at), "
-            "status = excluded.status, "
-            "eventually_attempts = excluded.eventually_attempts, "
-            "error_message = excluded.error_message, "
-            "screenshots = excluded.screenshots",
-            params,
-        )
-
     def _apply_event(self, conn: sqlite3.Connection, event: Mapping[str, object]) -> None:
-        op = _as_str(event, "op")
-        case_id = _as_str(event, "case_id")
-        variant_id = _as_str(event, "variant_id")
-
-        if op == "case_started":
-            area = _as_opt_str(event, "area") or ""
-            workflow = _as_opt_str(event, "workflow") or ""
-            scenario = _as_opt_str(event, "scenario") or ""
-            area_title = _as_opt_str(event, "area_title") or ""
-            workflow_title = _as_opt_str(event, "workflow_title") or ""
-            scenario_title = _as_opt_str(event, "scenario_title") or ""
-            case_title = _as_opt_str(event, "case_title") or ""
-            conn.execute(
-                "INSERT INTO results ("
-                "run_id, case_id, variant_id, status, started_at, "
-                "area, workflow, scenario, "
-                "area_title, workflow_title, scenario_title, case_title"
-                ") VALUES (?, ?, ?, 'not run', ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(run_id, case_id, variant_id) DO UPDATE SET "
-                "started_at = COALESCE(results.started_at, excluded.started_at), "
-                "area = CASE WHEN results.area = '' THEN excluded.area ELSE results.area END, "
-                "workflow = CASE WHEN results.workflow = '' THEN excluded.workflow "
-                "ELSE results.workflow END, "
-                "scenario = CASE WHEN results.scenario = '' THEN excluded.scenario "
-                "ELSE results.scenario END, "
-                "area_title = CASE WHEN results.area_title = '' THEN excluded.area_title "
-                "ELSE results.area_title END, "
-                "workflow_title = CASE WHEN results.workflow_title = '' "
-                "THEN excluded.workflow_title ELSE results.workflow_title END, "
-                "scenario_title = CASE WHEN results.scenario_title = '' "
-                "THEN excluded.scenario_title ELSE results.scenario_title END, "
-                "case_title = CASE WHEN results.case_title = '' THEN excluded.case_title "
-                "ELSE results.case_title END",
-                (
-                    self._run_id,
-                    case_id,
-                    variant_id,
-                    _as_str(event, "started_at"),
-                    area,
-                    workflow,
-                    scenario,
-                    area_title,
-                    workflow_title,
-                    scenario_title,
-                    case_title,
-                ),
-            )
-            tags = list(dict.fromkeys(_as_str_list(event, "tags")))
-            if tags:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO result_tags (run_id, case_id, variant_id, tag) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(self._run_id, case_id, variant_id, tag) for tag in tags],
-                )
-            refs = list(dict.fromkeys(_as_pair_list(event, "refs")))
-            if refs:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO result_refs "
-                    "(run_id, case_id, variant_id, key, value) VALUES (?, ?, ?, ?, ?)",
-                    [(self._run_id, case_id, variant_id, rk, rv) for rk, rv in refs],
-                )
-            # Finished cases replace these with the apps actually used.
-            apps = list(dict.fromkeys(_as_str_list(event, "declared_apps")))
-            if apps:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO result_apps (run_id, case_id, variant_id, app) "
-                    "SELECT run_id, case_id, variant_id, ? FROM results "
-                    "WHERE run_id = ? AND case_id = ? AND variant_id = ? AND status = 'not run'",
-                    [(app, self._run_id, case_id, variant_id) for app in apps],
-                )
-            return
-
-        if op == "step_started":
-            self._apply_step_upsert(conn, case_id, variant_id, event, allow_update=False)
-            return
-
-        if op == "step_finished":
-            self._apply_step_upsert(conn, case_id, variant_id, event, allow_update=True)
-            return
-
-        if op == "case_finished":
-            traces = _as_str_list(event, "traces")
-            conn.execute(
-                "INSERT INTO results ("
-                "run_id, case_id, variant_id, status, started_at, finished_at, "
-                "failure_phase, failure_message, area, workflow, scenario, "
-                "area_title, workflow_title, scenario_title, case_title, seed"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(run_id, case_id, variant_id) DO UPDATE SET "
-                "status = excluded.status, "
-                "started_at = COALESCE(results.started_at, excluded.started_at), "
-                "finished_at = excluded.finished_at, "
-                "failure_phase = excluded.failure_phase, "
-                "failure_message = excluded.failure_message, "
-                "area = excluded.area, "
-                "workflow = excluded.workflow, "
-                "scenario = excluded.scenario, "
-                "area_title = excluded.area_title, "
-                "workflow_title = excluded.workflow_title, "
-                "scenario_title = excluded.scenario_title, "
-                "case_title = excluded.case_title, "
-                "seed = excluded.seed",
-                (
-                    self._run_id,
-                    case_id,
-                    variant_id,
-                    _as_str(event, "status"),
-                    _as_opt_str(event, "started_at"),
-                    _as_opt_str(event, "finished_at"),
-                    _as_opt_str(event, "failure_phase"),
-                    _as_opt_str(event, "failure_message"),
-                    _as_str(event, "area"),
-                    _as_str(event, "workflow"),
-                    _as_str(event, "scenario"),
-                    _as_str(event, "area_title"),
-                    _as_str(event, "workflow_title"),
-                    _as_str(event, "scenario_title"),
-                    _as_str(event, "case_title"),
-                    _as_opt_int(event, "seed"),
-                ),
-            )
-            key = (self._run_id, case_id, variant_id)
-            conn.execute(
-                "DELETE FROM result_tags WHERE run_id = ? AND case_id = ? AND variant_id = ?",
-                key,
-            )
-            tags = list(dict.fromkeys(_as_str_list(event, "tags")))
-            if tags:
-                conn.executemany(
-                    "INSERT INTO result_tags (run_id, case_id, variant_id, tag) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(self._run_id, case_id, variant_id, tag) for tag in tags],
-                )
-            conn.execute(
-                "DELETE FROM result_refs WHERE run_id = ? AND case_id = ? AND variant_id = ?",
-                key,
-            )
-            refs = list(dict.fromkeys(_as_pair_list(event, "refs")))
-            if refs:
-                conn.executemany(
-                    "INSERT INTO result_refs (run_id, case_id, variant_id, key, value) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    [(self._run_id, case_id, variant_id, rk, rv) for rk, rv in refs],
-                )
-            conn.execute(
-                "DELETE FROM result_apps WHERE run_id = ? AND case_id = ? AND variant_id = ?",
-                key,
-            )
-            apps = _as_str_list(event, "apps")
-            if apps:
-                conn.executemany(
-                    "INSERT INTO result_apps (run_id, case_id, variant_id, app) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(self._run_id, case_id, variant_id, app) for app in apps],
-                )
-            conn.execute(
-                "DELETE FROM result_traces WHERE run_id = ? AND case_id = ? AND variant_id = ?",
-                key,
-            )
-            if traces:
-                conn.executemany(
-                    "INSERT INTO result_traces (run_id, case_id, variant_id, trace_order, path) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    [
-                        (self._run_id, case_id, variant_id, idx, trace_path)
-                        for idx, trace_path in enumerate(traces, start=1)
-                    ],
-                )
-            for step in _as_step_dicts(event, "steps"):
-                self._apply_step_upsert(conn, case_id, variant_id, step, allow_update=True)
-            return
-
-        raise ValueError(f"Unknown fallback event operation: {op}")
+        apply_event(conn, self._run_id, event)
 
     def merge_fallbacks(self) -> int:
         if not self._files_dir.is_dir():

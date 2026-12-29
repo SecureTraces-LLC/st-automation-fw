@@ -19,9 +19,10 @@ from sta_fw.config import Project
 from sta_fw.database import DatabaseError, database_path
 from sta_fw.files import PathOutsideBaseError
 from sta_fw.folders import Folders
+from sta_fw.git_revision import read_git_revision
 from sta_fw.markers import CATALOGUE_ENTRY_KEY, CatalogueEntry
 from sta_fw.masking import MASKER_KEY
-from sta_fw.recorder import RunMetadata, RunRecorder, close_abandoned_runs, read_git_revision
+from sta_fw.recorder import RunMetadata, RunRecorder, close_abandoned_runs
 from sta_fw.records import CaseRecord, StepRecord
 from sta_fw.runlock import RunLock, RunLockHeldError, WorkRunLock
 from sta_fw.runs import RUN_KEY, current_machine, current_os_user

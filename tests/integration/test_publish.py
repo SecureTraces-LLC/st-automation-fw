@@ -26,13 +26,9 @@ from playwright.sync_api import Page
 
 from sta_fw import publish
 from sta_fw.a11y import assert_accessible
-from sta_fw.backup import (
-    BACKUPS_DIRNAME,
-    BackupError,
-    RestoreResult,
-    restore_backup,
-    write_backup,
-)
+from sta_fw.backup import BACKUPS_DIRNAME, write_backup
+from sta_fw.backup_files import BackupError
+from sta_fw.backup_restore import RestoreResult, restore_backup
 from sta_fw.config import Project, load_project
 from sta_fw.dashboard import app as dashboard
 from sta_fw.database import (

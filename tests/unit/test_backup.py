@@ -19,21 +19,17 @@ from typing import Any, cast
 import pytest
 from nicegui import app as nicegui_app
 
-from sta_fw import backup
+from sta_fw import backup, backup_files, backup_restore
 from sta_fw.backup import (
     BACKUPS_DIRNAME,
-    BackupError,
-    RestoreResult,
-    _copy_regular_file_to_local,
-    _is_local_temp,
-    backup_name,
     ensure_project_database,
-    restore_backup,
     restore_project_database,
     save_backup,
     save_run_backup,
     write_backup,
 )
+from sta_fw.backup_files import BackupError, _is_local_temp, backup_name
+from sta_fw.backup_restore import RestoreResult, _copy_regular_file_to_local, restore_backup
 from sta_fw.config import AppEnvironment, EnvironmentConfig, Project, ProjectSettings
 from sta_fw.dashboard.app import (
     _backup_database_on_close,
@@ -710,9 +706,9 @@ def test_restore_local_storage_error_aborts_without_installing_or_skipping(
     if failure == "staging-copy":
         monkeypatch.setattr(Path, "open", _fail_local_write(Path.open))
     elif failure == "migration-os-error":
-        monkeypatch.setattr("sta_fw.backup.ensure_database", _fail_migration)
+        monkeypatch.setattr("sta_fw.backup_restore.ensure_database", _fail_migration)
     else:
-        monkeypatch.setattr("sta_fw.backup.ensure_database", _fail_migration_sqlite_full)
+        monkeypatch.setattr("sta_fw.backup_restore.ensure_database", _fail_migration_sqlite_full)
 
     with pytest.raises(BackupError, match="work folder") as exc_info:
         restore_backup(work, backups, user="alice", machine="PC")
@@ -882,7 +878,7 @@ def test_restore_never_replaces_a_database_a_run_created_meanwhile(
     _db_with_run(run_db.parent, "run-created-by-pytest")
     run_bytes = run_db.read_bytes()
 
-    import sta_fw.backup as backup_module
+    import sta_fw.backup_restore as backup_module
 
     real_refuse = backup_module._refuse_leftover_sidecars
     calls = 0
@@ -946,7 +942,7 @@ def test_restore_unlinks_the_temporary_name_during_install(
     work = tmp_path / "work"
     backups = tmp_path / "backups"
     _make_backup_file(tmp_path, backups, "alice_PC.sqlite", "run-saved", mtime=1_000.0)
-    real_install = backup._install_new_file
+    real_install = backup_restore._install_new_file
     real_link = os.link
 
     def open_after_link(src: Path, dst: Path) -> None:
@@ -960,7 +956,7 @@ def test_restore_unlinks_the_temporary_name_during_install(
 
     if reader_opens:
         monkeypatch.setattr(os, "link", open_after_link)
-    monkeypatch.setattr(backup, "_install_new_file", check_install)
+    monkeypatch.setattr(backup_restore, "_install_new_file", check_install)
 
     assert restore_backup(work, backups, user="alice", machine="PC").restored_from == (
         "alice_PC.sqlite"
@@ -1016,7 +1012,7 @@ def test_two_project_restores_share_the_backup_lock(
         return _copy_regular_file_to_local(src, dst)
 
     monkeypatch.setattr(backup, "wait_for_file_lock", watch_lock)
-    monkeypatch.setattr(backup, "_copy_regular_file_to_local", copy_while_locked)
+    monkeypatch.setattr(backup_restore, "_copy_regular_file_to_local", copy_while_locked)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(ensure_project_database, folders)
@@ -1857,13 +1853,15 @@ def test_a_project_output_path_that_is_a_file_is_refused(tmp_path: Path, operati
     (tmp_path / "Demo").write_text("blocker", encoding="utf-8")
     backups_folder = tmp_path / "Demo" / "backups"
 
-    with pytest.raises(backup.BackupError, match="must be a folder, not a file"):
-        backup._check_backups_folder(backups_folder)
+    with pytest.raises(backup_files.BackupError, match="must be a folder, not a file"):
+        backup_files._check_backups_folder(backups_folder)
     assert (tmp_path / "Demo").read_text(encoding="utf-8") == "blocker"
 
 
 def test_a_missing_backups_folder_under_real_folders_means_no_backup(tmp_path: Path) -> None:
     assert (
-        backup._list_backup_candidates(tmp_path / "Demo" / "backups", user="alice", machine="host")
+        backup_restore._list_backup_candidates(
+            tmp_path / "Demo" / "backups", user="alice", machine="host"
+        )
         == []
     )

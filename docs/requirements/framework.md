@@ -1022,7 +1022,7 @@ HTTP client to keep cookies from passing between apps or environments.
   See [Traces and screenshots](security.md#traces-and-screenshots) for retention.
 - Blocking problems include missing secret names for the environment, an app used by a selected case with no
   address, and selected cases without `read_only` in a production environment. The starter applies the same
-  `sta_fw.runner.blocking_problems` checks to a fresh catalogue before recording.
+  `sta_fw.run_request.blocking_problems` checks to a fresh catalogue before recording.
 - Changes to selection, filters or the catalogue close the summary so it can start only the run it shows.
   If a run is in progress, the start refusal links to that run.
 

@@ -18,7 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from sta_fw.backup import BACKUPS_DIRNAME, backup_name, write_backup
+from sta_fw.backup import BACKUPS_DIRNAME, write_backup
+from sta_fw.backup_files import backup_name
 from sta_fw.config import load_project
 from sta_fw.database import (
     connect_database,

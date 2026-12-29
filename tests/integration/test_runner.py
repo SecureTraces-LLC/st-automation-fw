@@ -15,12 +15,13 @@ from typing import NoReturn
 
 import pytest
 
-from sta_fw import runner
+from sta_fw import run_claims, runner
 from sta_fw.database import connect_database, database_path, ensure_database
 from sta_fw.masking import Masker
 from sta_fw.recorder import RunMetadata, RunRecorder
+from sta_fw.run_request import RunRequest, RunStartError
 from sta_fw.runlock import RunLock
-from sta_fw.runner import RunningRun, RunRequest, RunStartError, recover_abandoned_runs, start_run
+from sta_fw.runner import RunningRun, recover_abandoned_runs, start_run
 from sta_fw.runs import run_files_dir
 from tests.integration.test_processes import (
     _GRANDCHILD_CODE,
@@ -538,7 +539,7 @@ def test_pytest_that_cannot_start_ends_the_created_run_as_error(
     assert [(row["state"], row["reason"]) for row in rows] == [
         ("error", "pytest could not be started (No such file or directory)")
     ]
-    assert not runner._is_claimed(work)
+    assert not run_claims._is_claimed(work)
 
 
 def test_recover_abandoned_runs_closes_running_rows_only_when_the_lock_is_free(

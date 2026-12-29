@@ -15,7 +15,7 @@ from typing import Protocol
 from sta_fw.database import connect_readonly, database_path, register_utc_timestamp
 from sta_fw.recorder import run_is_live
 from sta_fw.run_progress import EndNotes, RunSnapshot
-from sta_fw.runner import RunStartError
+from sta_fw.run_request import RunStartError
 from sta_fw.runs import is_run_id, run_files_dir
 
 _LOG = logging.getLogger(__name__)

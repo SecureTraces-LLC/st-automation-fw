@@ -12,7 +12,7 @@ from typing import NoReturn, Protocol
 
 import pytest
 
-from sta_fw.backup import backup_name
+from sta_fw.backup_files import backup_name
 from sta_fw.cleanup import apply_cleanup, plan_cleanup
 from sta_fw.config import load_project
 from sta_fw.database import (

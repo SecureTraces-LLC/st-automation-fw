@@ -22,13 +22,8 @@ from sta_fw.handover import read_waiting
 from sta_fw.masking import Masker, project_masker
 from sta_fw.project_template import TemplateError, create_project
 from sta_fw.run_progress import UNFINISHED, EndNotes, RunSnapshot, end_notes
-from sta_fw.runner import (
-    RunningRun,
-    RunRequest,
-    RunStartError,
-    parallel_limit_bounds,
-    start_run,
-)
+from sta_fw.run_request import RunRequest, RunStartError, parallel_limit_bounds
+from sta_fw.runner import RunningRun, start_run
 from sta_fw.selection import SelectionError, load_suites, read_selection
 from sta_fw.setup_checks import CheckResult
 from sta_fw.setup_fixes import install_outcome, run_install_fix

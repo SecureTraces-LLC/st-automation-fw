@@ -39,12 +39,8 @@ from sta_fw.dashboard.widgets import (
 )
 from sta_fw.desktop import NO_DISPLAY_NOTE, can_show_browser
 from sta_fw.files import PathOutsideBaseError
-from sta_fw.runner import (
-    RunRequest,
-    RunStartError,
-    parallel_limit_bounds,
-    start_run,
-)
+from sta_fw.run_request import RunRequest, RunStartError, parallel_limit_bounds
+from sta_fw.runner import start_run
 from sta_fw.runs import is_run_id
 
 _LOG = logging.getLogger(__name__)

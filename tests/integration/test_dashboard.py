@@ -553,6 +553,32 @@ def test_setup_page_skip_link_and_keyboard_only_runs_checks(
     expect(page.get_by_role("button", name="Check again")).to_be_focused()
 
 
+def test_every_control_reached_by_keyboard_shows_a_focus_ring(
+    page: Page,
+    dashboard_port: int,
+) -> None:
+    page.goto(f"http://127.0.0.1:{dashboard_port}/")
+    expect(page.get_by_role("status")).to_contain_text("checks:", timeout=_CHECKS_DONE_TIMEOUT_MS)
+
+    seen: list[tuple[str, str]] = []
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        label, style, tag = page.evaluate(
+            """() => {
+                const e = document.activeElement;
+                const s = getComputedStyle(e);
+                return [(e.getAttribute('aria-label') || e.textContent || '').trim(),
+                        s.outlineStyle + ' ' + s.outlineWidth, e.tagName];
+            }"""
+        )
+        if tag == "BODY" or (label, style) in seen:
+            break
+        seen.append((label, style))
+
+    assert any(label == "Check again" for label, _ in seen)
+    assert [label for label, style in seen if style != "solid 3px"] == []
+
+
 BAD_HTTP_HEADERS: dict[str, dict[str, str]] = {
     "foreign-host": {"Host": "evil.example:80"},
     "rebinding-host": {"Host": "evil.example"},

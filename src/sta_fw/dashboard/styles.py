@@ -160,11 +160,15 @@ body [role="heading"].sta-folder-title { font-size: var(--sta-heading); }
   border-radius: var(--sta-space-1);
 }
 .sta-skip-link:focus { left: var(--sta-space-2); top: var(--sta-space-2); }
-:focus-visible {
-  outline: 3px solid var(--sta-accent) !important;
-  outline-offset: 2px !important;
+/* NiceGUI buttons carry Quasar's no-outline class, an !important rule in a cascade layer. Only an
+   !important rule in an earlier layer beats it, so the focus ring goes in the first one. */
+@layer theme {
+  :focus-visible {
+    outline: 3px solid var(--sta-accent) !important;
+    outline-offset: 2px !important;
+  }
+  header :focus-visible { outline-color: #ffffff !important; }
 }
-header :focus-visible { outline-color: #ffffff !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

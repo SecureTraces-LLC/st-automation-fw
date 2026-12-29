@@ -1168,6 +1168,9 @@ offline and a suite.
   (absolute only on another Windows drive). A path that is not a framework checkout is refused before any file is
   copied. This is the install for the development phase: uv cannot fetch the release tag, because the framework
   repository uses Git's SHA-256 object format and uv supports only SHA-1 repositories (uv issue 16007).
+  An integration test follows the README's steps on a copy of this checkout: it creates a project with
+  `--framework-path`, locks it, installs from the lock and runs the sample cases, so an install that breaks
+  for new projects fails the test suite.
 - `new-project` copies the template without a lockfile. Resolving the release and its dependencies requires
   access to the sources. See [Launchers](#launchers) for first-run locking.
 

@@ -20,6 +20,7 @@ from sta_fw.config import load_project
 
 pytestmark = pytest.mark.integration
 _REPO = Path(__file__).resolve().parents[2]
+_PACKAGE_FILES = ("pyproject.toml", "README.md", "LICENSE")
 
 
 def _pytest(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -186,18 +187,91 @@ def _git(git: str, cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+def _framework_copy(destination: Path) -> Path:
+    """The files of this checkout that build the framework package, copied to `destination`."""
+    shutil.copytree(
+        _REPO / "src", destination / "src", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    for filename in _PACKAGE_FILES:
+        shutil.copyfile(_REPO / filename, destination / filename)
+    return destination
+
+
+def _uv_environment(tmp_path: Path) -> dict[str, str]:
+    return {
+        **child_environment(),
+        "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(tmp_path / "uv cache")),
+        # The sample cases refuse a work folder inside a Git repository, and the default one sits
+        # in the system temporary folder, which can be inside one (a home folder under Git).
+        "STA_FW_WORK_FOLDER": str(tmp_path / "work"),
+        "STA_FW_OUTPUT_FOLDER": str(tmp_path / "output"),
+    }
+
+
+def _missing_from_cache(result: subprocess.CompletedProcess[str]) -> bool:
+    """Whether an offline uv command failed only because the uv cache lacks a download."""
+    return result.returncode != 0 and "found in the cache" in result.stderr
+
+
+def _offline_uv(
+    uv: str, project: Path, environment: dict[str, str], command: str, *args: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [uv, command, "--offline", "--no-python-downloads", "--python", sys.executable, *args],
+        cwd=project,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def test_new_project_locks_and_runs_on_a_local_framework_checkout(tmp_path: Path) -> None:
+    # How new projects get the framework during development, step by step as the README says.
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("Locking a new project requires uv on PATH")
+    _framework_copy(tmp_path / "st-automation-fw")
+    project = tmp_path / "shop-tests"
+    arguments = ["new-project", "../shop-tests", "--project", str(tmp_path / "st-automation-fw")]
+    assert cli.main([*arguments, "--framework-path", "."]) == 0
+    offline_uv = partial(
+        _offline_uv,
+        uv,
+        project,
+        _uv_environment(tmp_path),
+    )
+
+    result = offline_uv("lock")
+    if _missing_from_cache(result):
+        pytest.skip("Registry dependencies of the framework are missing from the uv cache")
+    assert result.returncode == 0, result.stdout + result.stderr
+    lock = tomllib.loads((project / "uv.lock").read_text(encoding="utf-8"))
+    (framework,) = (entry for entry in lock["package"] if entry["name"] == "st-automation-fw")
+    assert framework["version"] == __version__
+    assert framework["source"] == {"editable": "../st-automation-fw"}
+
+    synced = offline_uv("sync", "--locked")
+    if _missing_from_cache(synced):
+        pytest.skip("The project locked, but registry wheels are missing from the cache")
+    assert synced.returncode == 0, synced.stdout + synced.stderr
+    ran = _run_sample_cases(
+        project,
+        lambda: offline_uv("run", "--locked", "--no-sync", "pytest", "-q"),
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "2 passed" in ran.stdout
+
+
 def test_template_resolves_framework_from_local_git_tag_offline(tmp_path: Path) -> None:
     git, uv = shutil.which("git"), shutil.which("uv")
     if git is None or uv is None:
         pytest.skip("Resolving a local Git release requires Git and uv on PATH")
 
-    repo = tmp_path / "local framework"
-    shutil.copytree(_REPO / "src", repo / "src", ignore=shutil.ignore_patterns("__pycache__"))
-    package_files = ("pyproject.toml", "README.md", "LICENSE")
-    for filename in package_files:
-        shutil.copyfile(_REPO / filename, repo / filename)
+    repo = _framework_copy(tmp_path / "local framework")
     _git(git, repo, "init", "--quiet")
-    _git(git, repo, "add", "src", *package_files)
+    _git(git, repo, "add", "src", *_PACKAGE_FILES)
     _git(
         git,
         repo,
@@ -223,26 +297,19 @@ def test_template_resolves_framework_from_local_git_tag_offline(tmp_path: Path) 
         ),
         encoding="utf-8",
     )
-    uv_environment = {
-        **child_environment(),
-        "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(tmp_path / "uv cache")),
-        "GIT_ALLOW_PROTOCOL": "file",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
-
-    def offline_uv(command: str, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(  # noqa: S603
-            [uv, command, "--offline", "--no-python-downloads", "--python", sys.executable, *args],
-            cwd=project,
-            env=uv_environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
+    offline_uv = partial(
+        _offline_uv,
+        uv,
+        project,
+        {
+            **_uv_environment(tmp_path),
+            "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
 
     result = offline_uv("lock")
-    if result.returncode != 0 and "not found in the cache" in result.stderr:
+    if _missing_from_cache(result):
         assert commit in result.stderr, result.stderr
         pytest.skip("The local Git tag resolved, but registry dependencies are missing from cache")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -253,7 +320,7 @@ def test_template_resolves_framework_from_local_git_tag_offline(tmp_path: Path) 
 
     # What a client gets from the release: the locked install, and the sample cases passing on it.
     synced = offline_uv("sync", "--locked")
-    if synced.returncode != 0 and "not found in the cache" in synced.stderr:
+    if _missing_from_cache(synced):
         pytest.skip("The project locked, but registry wheels are missing from the cache")
     assert synced.returncode == 0, synced.stdout + synced.stderr
     ran = _run_sample_cases(

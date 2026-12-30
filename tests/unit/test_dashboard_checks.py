@@ -232,7 +232,9 @@ def test_check_secrets_lists_both_set_and_missing_names_without_values(tmp_path:
     assert sentinel not in qa_res.detail
     assert sentinel not in qa_res.fix
     assert "alice-value" not in qa_res.detail
-    assert "SHOP_PASSWORD" in qa_res.fix
+    assert qa_res.fix == "Set SHOP_PASSWORD in the environment or .env"
+    # The dashboard has its own place to enter them; the command line keeps the .env advice.
+    assert qa_res.setup_fix == 'Enter SHOP_PASSWORD under "Passwords and keys" on this page.'
 
     assert stage_res.name == "Secrets (stage)"
     assert stage_res.status == "ok"

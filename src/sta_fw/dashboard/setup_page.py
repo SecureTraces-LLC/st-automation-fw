@@ -142,6 +142,8 @@ def _render_results_rows(
                         buttons[fix.tool] = ui.button(
                             f"Fix {fix.tool}", on_click=partial(confirm, fix)
                         ).props("outline")
+                    elif result.setup_fix:
+                        ui.label(result.setup_fix)
                     else:
                         ui.label(
                             f"Run {result.fix} in a terminal."

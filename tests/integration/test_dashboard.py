@@ -303,6 +303,13 @@ def test_setup_page_accessible_initial_and_after_check_again(
     expect(
         page.get_by_text("Set: DEMO_SET_SECRET; missing: DEMO_MISSING_SECRET", exact=True)
     ).to_be_visible()
+    # The page has its own place to enter them, so it points there rather than at .env.
+    expect(
+        page.get_by_text(
+            'Enter DEMO_MISSING_SECRET under "Passwords and keys" on this page.', exact=True
+        )
+    ).to_be_visible()
+    expect(page.get_by_text("in the environment or .env", exact=False)).to_have_count(0)
 
     assert_readable_text(page)
     assert_accessible(page)

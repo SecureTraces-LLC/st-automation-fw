@@ -974,8 +974,9 @@ typing in: the hidden inputs hold no value on the server, so a later page update
 saved form spans several lines is refused, naming the variable, because replacing it line by line would leave part
 of the old value in `.env`. See [Secrets](#secrets).
 
-Checks run off the event loop when the page opens and on "Check again". Failures show what to do. Bad or
-unreadable configuration appears as a failed "Project settings" check.
+Checks run off the event loop when the page opens and on "Check again". Failures show what to do; a
+missing secret points to "Passwords and keys" on the same page, while `sta-fw check` says to set it in the
+environment or `.env`. Bad or unreadable configuration appears as a failed "Project settings" check.
 
 | Check | What it verifies |
 |---|---|

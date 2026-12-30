@@ -105,6 +105,8 @@ class CheckResult:
     detail: str
     fix: str = ""
     install: InstallFix | None = None
+    # What the dashboard's Setup page says instead of `fix`, when the page offers its own way.
+    setup_fix: str = ""
 
 
 def _is_uv_command(args: Sequence[str]) -> bool:
@@ -350,6 +352,7 @@ def check_secrets(
                     status="failed",
                     detail=detail,
                     fix=f"Set {missing_names} in the environment or .env",
+                    setup_fix=f'Enter {missing_names} under "Passwords and keys" on this page.',
                 )
             )
     return results

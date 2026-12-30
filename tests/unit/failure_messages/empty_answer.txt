@@ -1,0 +1,38 @@
+page = <Page url='http://127.0.0.1:60315/'>, site = 'http://127.0.0.1:60315'
+
+    def test_empty_answer(page, site):
+>       page.goto(site + "/empty")
+
+test_capture.py:81: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\project\.venv\Lib\site-packages\playwright\sync_api\_generated.py:18793: in goto
+    self._sync(
+C:\project\.venv\Lib\site-packages\playwright\_impl\page.py:600: in goto
+    return await self._main_frame.goto(
+C:\project\.venv\Lib\site-packages\playwright\_impl\frame.py:217: in goto
+    await self._channel.goto(
+C:\project\.venv\Lib\site-packages\playwright\_impl\channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+C:\project\.venv\Lib\site-packages\playwright\_impl\channel_owner.py:394: in finish
+    raise e from None
+C:\project\.venv\Lib\site-packages\playwright\_impl\channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <playwright._impl.utils.zones.Zone object at 0x000001D2D5A6F4D0>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x000001D2D618B950>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: Page.goto: net::ERR_ABORTED at http://127.0.0.1:60315/empty
+E           Call log:
+E             - navigating to "http://127.0.0.1:60315/empty", waiting until "load"
+
+C:\project\.venv\Lib\site-packages\playwright\_impl\utils\zones.py:58: Error

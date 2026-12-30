@@ -43,6 +43,9 @@ def _captured(name: str) -> str:
         ),
         # A click that timed out does not say whether the item was missing, covered or slow.
         ("missing_item_click", UNKNOWN_REASON),
+        # The site answered in both: it kept redirecting, or it sent nothing to show.
+        ("redirect_loop", UNKNOWN_REASON),
+        ("empty_answer", UNKNOWN_REASON),
     ],
 )
 def test_real_playwright_failures_get_the_reason_they_prove(name: str, reason: str) -> None:
@@ -119,3 +122,19 @@ def test_a_check_that_expects_a_value_not_to_be_there_is_not_turned_round() -> N
         "E   Actual value: Total 10"
     )
     assert failure_reason(message, "case") == UNKNOWN_REASON
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "ERR_CONNECTION_REFUSED",
+        "ERR_CONNECTION_RESET",
+        "ERR_CONNECTION_TIMED_OUT",
+        "ERR_NAME_NOT_RESOLVED",
+        "ERR_INTERNET_DISCONNECTED",
+        "ERR_ADDRESS_UNREACHABLE",
+    ],
+)
+def test_only_errors_where_no_answer_came_say_the_site_was_not_reached(code: str) -> None:
+    message = f"E   playwright._impl._errors.Error: Page.goto: net::{code} at https://shop.example/"
+    assert failure_reason(message, "case").startswith("The test could not reach the site.")

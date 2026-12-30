@@ -14,8 +14,12 @@ from sta_fw.handover import person_outcome
 SCREENSHOT_NOTE = "Capturing a step screenshot failed"
 UNKNOWN_REASON = "This test failed, and we could not tell why."
 
+# Only the browser errors that mean no answer came; a redirect loop or an aborted page did answer.
 _CONNECTION_MARKS = (
-    "net::ERR_",
+    "net::ERR_CONNECTION_",
+    "net::ERR_NAME_NOT_RESOLVED",
+    "net::ERR_INTERNET_DISCONNECTED",
+    "net::ERR_ADDRESS_UNREACHABLE",
     "ECONNREFUSED",
     "ConnectError",
     "ConnectionRefusedError",

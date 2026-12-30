@@ -1,0 +1,20 @@
+page = <Page url='http://127.0.0.1:52503/'>
+
+    def test_wrong_title(page):
+>       expect(page).to_have_title("Checkout", timeout=1500)
+E       AssertionError: Page title expected to be 'Checkout'
+E       Actual value: Shop 
+E       Call log:
+E         - Expect "to_have_title" with timeout 1500ms
+E           15 × locator resolved to <html>…</html>
+E              - unexpected value "Shop"
+E       
+E       Aria snapshot:
+E       - paragraph: Total 10
+E       - textbox: old@example.test
+E       - list:
+E         - listitem: One
+E         - listitem: Two
+E       - button "Place order" [disabled]
+
+test_capture.py:87: AssertionError

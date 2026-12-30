@@ -1,0 +1,17 @@
+page = <Page url='http://127.0.0.1:52503/'>
+
+    def test_wrong_text_pattern(page):
+        import re
+>       expect(page.get_by_test_id("total")).to_have_text(re.compile("Total 12"), timeout=1500)
+E       AssertionError: Locator expected to have text 're.compile('Total 12')'
+E       Actual value: Total 10 
+E       Call log:
+E         - Expect "to_have_text" get_by_test_id("total") with timeout 1500ms
+E         - waiting for get_by_test_id("total")
+E           15 × locator resolved to <p data-testid="total">Total 10</p>
+E              - unexpected value "Total 10"
+E       
+E       Aria snapshot:
+E       - paragraph: Total 10
+
+test_capture.py:94: AssertionError

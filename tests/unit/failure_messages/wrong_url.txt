@@ -1,0 +1,20 @@
+page = <Page url='http://127.0.0.1:52503/'>, site = 'http://127.0.0.1:52503'
+
+    def test_wrong_url(page, site):
+>       expect(page).to_have_url(site + "/checkout", timeout=1500)
+E       AssertionError: Page URL expected to be 'http://127.0.0.1:52503/checkout'
+E       Actual value: http://127.0.0.1:52503/ 
+E       Call log:
+E         - Expect "to_have_url" with timeout 1500ms
+E           15 × locator resolved to <html>…</html>
+E              - unexpected value "http://127.0.0.1:52503/"
+E       
+E       Aria snapshot:
+E       - paragraph: Total 10
+E       - textbox: old@example.test
+E       - list:
+E         - listitem: One
+E         - listitem: Two
+E       - button "Place order" [disabled]
+
+test_capture.py:84: AssertionError

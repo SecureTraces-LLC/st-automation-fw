@@ -29,6 +29,19 @@ def _captured(name: str) -> str:
             'Expected "new@example.test", but the page showed "old@example.test".',
         ),
         ("wrong_count", 'Expected "3", but the page showed "2".'),
+        (
+            "wrong_url",
+            'Expected the page address "http://127.0.0.1:52503/checkout", but it was '
+            '"http://127.0.0.1:52503/".',
+        ),
+        ("wrong_title", 'Expected the page title "Checkout", but it was "Shop".'),
+        # A check with its own message puts that message where Playwright's wording would be.
+        ("wrong_text_own_message", 'Expected "Total 12", but the page showed "Total 10".'),
+        ("not_text_own_message", UNKNOWN_REASON),
+        # A pattern or a list would put code in the sentence.
+        ("wrong_text_pattern", UNKNOWN_REASON),
+        ("wrong_text_list", UNKNOWN_REASON),
+        ("wrong_url_pattern", UNKNOWN_REASON),
         ("missing_item", "Something the test looks for was not on the page."),
         ("disabled_button", "The test tried to use a button or field that was switched off."),
         ("page_never_loads", "The page did not finish loading within 2 seconds."),

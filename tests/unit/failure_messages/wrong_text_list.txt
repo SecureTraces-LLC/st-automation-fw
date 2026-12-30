@@ -1,0 +1,12 @@
+page = <Page url='http://127.0.0.1:52503/'>
+
+    def test_wrong_text_list(page):
+>       expect(page.locator(".item")).to_have_text(["a", "c"], timeout=1500)
+E       AssertionError: Locator expected to have text '['a', 'c']'
+E       Actual value: ['One', 'Two'] 
+E       Call log:
+E         - Expect "to_have_text" locator(".item") with timeout 1500ms
+E         - waiting for locator(".item")
+E           15 × locator resolved to 2 elements
+
+test_capture.py:97: AssertionError

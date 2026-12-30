@@ -28,7 +28,14 @@ _CONNECTION_MARKS = (
 )
 _CASE_LIMIT_RE = re.compile(r"Case timed out after (\d+(?:\.\d+)?)([smh])\b")
 _PAGE_LOAD_RE = re.compile(r"Page\.goto: Timeout (\d+)ms exceeded")
-_EXPECTED_RE = re.compile(r"Locator expected to (?!not\b)[^'\n]*'(?P<value>[^\n]*)'\s*$", re.M)
+# Playwright's own wording names what was checked. A check with its own message gives "Expected
+# value" instead, and only the call log then says whether it was a "not_" check.
+_EXPECTED_RE = re.compile(
+    r"(?P<what>Locator|Page URL|Page title) expected to (?!not\b)[^'\n]*'(?P<value>[^\n]*)'\s*$",
+    re.M,
+)
+_OWN_MESSAGE_EXPECTED_RE = re.compile(r"^(?:E\s+)?Expected value: '(?P<value>[^\n]*)'\s*$", re.M)
+_NEGATED_CHECK = 'Expect "not_'
 _ACTUAL_RE = re.compile(r"^(?:E\s+)?Actual value: (?P<value>[^\n]*?)\s*$", re.M)
 _NOT_FOUND = "element(s) not found"
 _NOT_ENABLED = "element is not enabled"
@@ -65,12 +72,32 @@ def _waited_words(waited: str) -> str:
     return waited if match is None else _amount(match.group(1), _UNITS[match.group(2)])
 
 
-def _expected_and_actual(message: str) -> tuple[str, str] | None:
-    expected = _EXPECTED_RE.search(message)
+def _is_code(value: str) -> bool:
+    """A pattern or a list, which Playwright prints as Python code."""
+    return value.startswith("re.compile(") or (value.startswith("[") and value.endswith("]"))
+
+
+def _expected_and_actual(message: str) -> str | None:
     actual = _ACTUAL_RE.search(message)
-    if expected is None or actual is None or _NOT_FOUND in message:
+    if actual is None or _NOT_FOUND in message:
         return None
-    return expected.group("value"), actual.group("value")
+    what = "Locator"
+    if (expected := _EXPECTED_RE.search(message)) is not None:
+        what = expected.group("what")
+    elif _NEGATED_CHECK in message:
+        return None
+    else:
+        expected = _OWN_MESSAGE_EXPECTED_RE.search(message)
+        if expected is None:
+            return None
+    wanted, shown = expected.group("value"), actual.group("value")
+    if _is_code(wanted) or _is_code(shown):
+        return None
+    if what == "Page URL":
+        return f'Expected the page address "{wanted}", but it was "{shown}".'
+    if what == "Page title":
+        return f'Expected the page title "{wanted}", but it was "{shown}".'
+    return f'Expected "{wanted}", but the page showed "{shown}".'
 
 
 def failure_reason(message: str | None, phase: str | None) -> str:
@@ -94,8 +121,7 @@ def failure_reason(message: str | None, phase: str | None) -> str:
         seconds = f"{int(load.group(1)) / 1000:g}"
         return f"The page did not finish loading within {_amount(seconds, 'second')}."
     if (values := _expected_and_actual(text)) is not None:
-        expected, actual = values
-        return f'Expected "{expected}", but the page showed "{actual}".'
+        return values
     if _NOT_FOUND in text:
         return "Something the test looks for was not on the page."
     if _NOT_ENABLED in text:

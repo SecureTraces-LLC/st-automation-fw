@@ -1118,9 +1118,11 @@ HTTP client to keep cookies from passing between apps or environments.
   wording the error itself proves: a person's sign-in hand-over and how it ended, a failure while getting ready,
   a site that could not be reached (a refused, reset or timed-out connection, a name that does not resolve, no
   network, an unreachable address; a redirect loop or an aborted page did answer), the case's time limit, a
-  page that did not load in time, the expected and the shown value of a check, an item that was not on the
-  page, a button or field that was switched off, and a failure while cleaning up. Anything else gets "This test failed, and we could not tell why." The note that a
-  step screenshot could not be taken is ignored. The run report shows the same sentence above "Failure details",
+  page that did not load in time, the expected and the shown value of a check (an element's text, value or
+  count, the page address, the page title, or a check with its own message; never a "not" check, and never a
+  pattern or a list, which Playwright prints as code), an item that was not on the page, a button or field
+  that was switched off, and a failure while cleaning up. Anything else gets "This test failed, and we could
+  not tell why." The note that a step screenshot could not be taken is ignored. The run report shows the same sentence above "Failure details",
   which sits in a closed "Technical details" section; the report works it out when it is written, so `run.json`
   carries no extra field.
 - Import problems carry a plain next step ahead of their stored reason.

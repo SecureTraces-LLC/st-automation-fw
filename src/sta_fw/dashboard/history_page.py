@@ -193,12 +193,22 @@ def _focus_heading(element: ui.element) -> None:
     focus(element)
 
 
+_MISSING_FILE = "Could not find the file. Refresh history before trying again."
+_UNVERIFIED_FILE = "Could not verify or find this run file. Refresh history for the latest details."
+
+
 async def open_run_file(
     resolve: Callable[[], Path],
     opener: Callable[[Path], None],
     set_status: Callable[[str], None],
+    *,
+    missing: str = _MISSING_FILE,
+    unverified: str = _UNVERIFIED_FILE,
 ) -> None:
-    """Open a run's file with this computer's app, off the event loop, and say how it went."""
+    """Open a run's file with this computer's app, off the event loop, and say how it went.
+
+    `missing` and `unverified` name the next step, which depends on the page that asks.
+    """
 
     def open_from_disk() -> None:
         opener(resolve())
@@ -206,11 +216,9 @@ async def open_run_file(
     try:
         await run.io_bound(open_from_disk)
     except FileNotFoundError:
-        set_status("Could not find the file. Refresh history before trying again.")
+        set_status(missing)
     except PathOutsideBaseError, HistoryFileError, ValueError:
-        set_status(
-            "Could not verify or find this run file. Refresh history for the latest details."
-        )
+        set_status(unverified)
     except OSError:
         set_status("Could not open the file. Check that this computer has an app that can open it.")
     else:

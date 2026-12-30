@@ -57,6 +57,8 @@ from sta_fw.runs import current_machine, is_run_id, run_files_dir
 
 _LOG = logging.getLogger(__name__)
 _POLL_INTERVAL_S = 1.0
+# This page has no Refresh history button, so a report it cannot open points to the History link.
+_OPEN_FROM_HISTORY = 'Select "See it in History" to open it there.'
 # Planning a retry reads the catalogue, which can take a while on a large project.
 _RETRY_WAIT_POLLS = 120
 # The report is written after the cases finish, while the run is finalised.
@@ -353,6 +355,8 @@ class _RunPage:
             lambda: prepare_report_to_open(sources.folders, entry, sources.project.settings.name),
             opener,
             self.set_status,
+            missing=f"Could not find this run's report. {_OPEN_FROM_HISTORY}",
+            unverified=f"Could not check this run's report. {_OPEN_FROM_HISTORY}",
         )
 
     async def stop(self) -> None:

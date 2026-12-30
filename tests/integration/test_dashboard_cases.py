@@ -1025,3 +1025,12 @@ def test_a_finished_run_offers_its_report_and_opens_it_like_history(
         report = Path(opened.read_text(encoding="utf-8"))
         assert report.name == "report.html"
         assert run_id in report.read_text(encoding="utf-8")
+
+        # This page has no Refresh history button, so it points to the link it does have.
+        (shared_report,) = (
+            path for path in (tmp_path / "output").rglob("report.html") if run_id in str(path)
+        )
+        shared_report.unlink()
+        report_button.click()
+        expect(page.get_by_role("status")).to_contain_text('Select "See it in History"')
+        expect(page.get_by_role("status")).not_to_contain_text("Refresh history")

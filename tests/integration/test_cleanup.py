@@ -246,7 +246,7 @@ def test_published_cleanup_requires_matching_snapshot_and_local_history(
         _record_run(history, LOCKED)
         wrong = run_files_dir(folders.output, LOCKED) / "run.json"
         (remote / "run.json").write_bytes(wrong.read_bytes())
-        reason = "Run id or project does not match its folder"
+        reason = "Run id does not match its folder"
 
     plan = plan_cleanup(history.project, folders, before=BEFORE, scope="published")
     assert remote not in [run.folder for run in plan.runs]

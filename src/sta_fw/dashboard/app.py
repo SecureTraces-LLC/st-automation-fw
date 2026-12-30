@@ -317,15 +317,15 @@ def build_dashboard(
 
     @ui.page("/run")
     def current_run() -> None:
-        render_run_page(project_root, render_shell, None)
+        render_run_page(project_root, render_shell, None, open_artifact_file)
 
     @ui.page("/run/{run_id}")
     def run_by_id(run_id: str) -> None:
-        render_run_page(project_root, render_shell, run_id)
+        render_run_page(project_root, render_shell, run_id, open_artifact_file)
 
     @ui.page("/history")
     def history() -> None:
-        render_history_page(project_root, render_shell, open_artifact_file)
+        render_history_page(project_root, render_shell, open_artifact_file, folder_opener)
 
     @ui.page("/insights")
     def insights() -> None:

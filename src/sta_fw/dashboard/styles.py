@@ -105,6 +105,16 @@ body [role="heading"].sta-folder-title { font-size: var(--sta-heading); }
   background: var(--sta-surface);
   overflow-wrap: anywhere;
 }
+.sta-case-card {
+  display: flex;
+  align-self: stretch;
+  flex-direction: column;
+  gap: var(--sta-space-2);
+  min-width: 0;
+  padding-top: var(--sta-space-3);
+  border-top: 1px solid var(--sta-edge);
+  overflow-wrap: anywhere;
+}
 .sta-folders, .sta-filter-fields {
   display: grid;
   gap: var(--sta-space-3);
@@ -150,11 +160,15 @@ body [role="heading"].sta-folder-title { font-size: var(--sta-heading); }
   border-radius: var(--sta-space-1);
 }
 .sta-skip-link:focus { left: var(--sta-space-2); top: var(--sta-space-2); }
-:focus-visible {
-  outline: 3px solid var(--sta-accent) !important;
-  outline-offset: 2px !important;
+/* NiceGUI buttons carry Quasar's no-outline class, an !important rule in a cascade layer. Only an
+   !important rule in an earlier layer beats it, so the focus ring goes in the first one. */
+@layer theme {
+  :focus-visible {
+    outline: 3px solid var(--sta-accent) !important;
+    outline-offset: 2px !important;
+  }
+  header :focus-visible { outline-color: #ffffff !important; }
 }
-header :focus-visible { outline-color: #ffffff !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -236,6 +250,12 @@ header :focus-visible { outline-color: #ffffff !important; }
 .sta-case-tree .q-item__section--side { padding-left: var(--sta-space-1); }
 .sta-case-tree .q-item__label { overflow-wrap: anywhere; line-height: 1.5 !important; }
 .sta-list { list-style: disc; padding-left: var(--sta-space-5); }
+/* The page styles hide the browser's own marker, so a section that opens looked like plain text.
+   The empty alternative text keeps screen readers off the arrow; they announce the state. */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "\\25B8" / ""; display: inline-block; width: 1.25em; }
+details[open] > summary::before { content: "\\25BE" / ""; }
 .sta-folder-list {
   display: flex;
   flex-direction: column;

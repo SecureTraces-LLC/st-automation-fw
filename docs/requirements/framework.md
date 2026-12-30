@@ -52,6 +52,7 @@ Import `App`, `AppConfigError`, `Secret`, `MissingSecretError`, `secret`, `step`
 | `case_timeout` | `15m`. See [Case time limit](#case-time-limit) |
 | `allure_report` | `true`. See [Allure report](#allure-report) |
 | `show_browser` | `true`. Runs show the browser windows. See [Visible browser](#visible-browser) |
+| `retry_failed_cases` | `false`. When it is on and a dashboard run ends as failed, the dashboard runs its failed cases once more as a run of their own; a case that passes then is shown in History as one whose problem may come and go. Off by default because a second run can create an order or ticket twice, or lock an account by trying a wrong password again. A run in your own browser, a stopped or interrupted run and a retry are never retried, nor is a case a person already dealt with (it needed a person, a person failed it, or no one finished it in time). Review run has the checkbox "If tests fail, run them once more to see if they fail again", unticked unless this is `true`, with the note "Tests that create orders or other records will create them again." |
 | `flash_browser_window` | `true`. On Windows, flashes the browser's taskbar button when a case waits for a person. See [Sign-ins that need a person](#sign-ins-that-need-a-person) |
 | `browser_mode` | `clean`. Also accepts `sign_in_profile` and `my_browser`. See [Browser modes](#browser-modes) |
 | `session_folder` | `work`. Also accepts `project`. Where saved sign-ins and the sign-in profile live. See [Browser modes](#browser-modes) |
@@ -828,7 +829,7 @@ inside this path. Discovery skips entries whose names fail the month or run ID f
 | Import issue | Cause |
 |---|---|
 | `syncing` | `COMPLETE` or a required file is missing, a file cannot be read, or a listed file has a different size or hash |
-| `damaged` | A path, schema, project, ID, month or text is invalid |
+| `damaged` | A path, schema, project, ID, month or text is invalid. A run whose `run.json` names another project keeps this state, with the reason `Run belongs to another project` (`publish.OTHER_PROJECT_REASON`) kept apart from `Run id does not match its folder` |
 | `conflict` | The run ID already exists with different content |
 
 Import issues are listed in `published_run_issues`. Import uses the run ID and repeating it changes nothing.
@@ -958,8 +959,24 @@ the [launcher](#launchers) that started it and closes; the launcher then starts 
 Setup shows the output and work folders. "Open output folder" and "Open work folder" open only existing folders.
 If the platform's file manager is unavailable, Setup shows "Could not open the folder. Try opening the path shown above."
 
-Checks run off the event loop when the page opens and on "Check again". Failures show what to do. Bad or
-unreadable configuration appears as a failed "Project settings" check.
+"Passwords and keys" lists every secret the environments declare, with one row each:
+
+| State | The row shows |
+|---|---|
+| Not set | An empty hidden input, "Not set", and Save |
+| Saved in this project's `.env` | Eight dots, "Saved", and Change |
+| After Change | An empty hidden input with Save and Cancel; Cancel keeps the saved value |
+| Set by the computer's own settings | Eight dots and "Set by this computer's settings", no button |
+
+The dots are always eight and are display text, not an input value; a saved value is never read back, sent to
+the page or logged. Saving updates only its own row, and neither a save nor "Check again" clears a box someone is
+typing in: the hidden inputs hold no value on the server, so a later page update cannot reset them. A value whose
+saved form spans several lines is refused, naming the variable, because replacing it line by line would leave part
+of the old value in `.env`. See [Secrets](#secrets).
+
+Checks run off the event loop when the page opens and on "Check again". Failures show what to do; a
+missing secret points to "Passwords and keys" on the same page, while `sta-fw check` says to set it in the
+environment or `.env`. Bad or unreadable configuration appears as a failed "Project settings" check.
 
 | Check | What it verifies |
 |---|---|
@@ -1043,6 +1060,11 @@ HTTP client to keep cookies from passing between apps or environments.
 - Stop is available for an active run this dashboard started, including after a page reload. If Stop fails, the
   page announces the failure and keeps Stop available while the run continues. When processes of a stopped run
   survive the final clean-up, the end note says "Some processes of this run could not be stopped".
+- When a run has finished, the page offers "See it in History" and, once the run's report has been written
+  (after the cases finish, while the run is finalised), "Open run report". It opens the report the same way
+  History does, through `history_store.prepare_report_to_open`. If it cannot, it says to select "See it in
+  History" and open it there, since the page has no "Refresh history".
+  When the dashboard starts an automatic retry of the run's failed cases, the page links to it.
 - The final status line shows the starter's masked backup note or falls back to the note in history, which survives
   a dashboard restart. It also shows why the dashboard could not record a run's end if it started that run.
   The end note lasts for the dashboard process.
@@ -1052,6 +1074,17 @@ HTTP client to keep cookies from passing between apps or environments.
 - The page lists finished local and imported runs newest first, 20 per page. Each row shows the time in the
   machine's time zone, state, environment, machine, source, counts by status, publish state and reason for any
   missing Allure report. Import problems ("syncing", "damaged" and "conflict") appear separately.
+- Under the heading, "Results for <project name>" names the project whose history is shown. Runs are matched
+  to a project by the `name` in `automation.yaml`; two copies of a project with the same name share one history
+  and cannot be told apart.
+- A shared run that belongs to another project is listed under the import problems as "This run belongs to
+  another project, so it is not shown here. Open that project to see it." Other damaged runs keep their advice
+  to ask the person who ran it to share it again.
+- A run whose tests are no longer all in the project says, for example, "3 of the 4 tests in this run are no
+  longer in this project. You can look at the results, but those tests cannot be run again from here." The
+  comparison uses the test list the Cases page last saved and the same matching as "Run failed cases again"
+  (`history_store.missing_tests` and `select_failed` share it, including imported path variants). The list is
+  read once per page, off the event loop. When it cannot be read, or was never saved, no run shows the note.
 - The source reads "Ran on this computer" when the run's machine is this computer, "Ran on <machine>" for a run
   restored from another computer's backup, and "Imported from <machine>" for an imported run.
 - The platform's opener opens reports and traces as files with an allowlisted environment and no shell. The
@@ -1063,6 +1096,38 @@ HTTP client to keep cookies from passing between apps or environments.
   A `path-variant-<n>` ID from a published run matches a current variant only when exactly one variant of that
   case would get that placeholder; otherwise it is listed as missing. The page keeps showing the placeholder.
   The checks run off the event loop, and the button waits for them.
+- Each run offers "Open run folder": the shared folder of a published run, else the local folder of a run made on
+  this computer. If the file manager cannot open it, History shows the folder's path.
+- "Share this run" opens a small panel. The report is always included. "Screenshots" (ticked, shown only when
+  the run shared some) and "Browser recordings" (not ticked, shown only for this computer's runs that saved
+  traces) choose the rest, and the panel says the file may include sensitive data such as customer details.
+  "Save zip file" zips the run's `run.json` and the files its manifest lists, each checked against the
+  manifest's size and hash while it is written, into the user's Downloads folder, and "Cancel" closes the
+  panel. A mismatch leaves no zip. Without screenshots the zip holds a `README.txt` saying the report's
+  screenshot links will not open; the report itself is never edited, since its hash is checked. The Allure
+  report (`allure/index.html`) is one file with the screenshots stored inside it, so it is left out with them,
+  and `README.txt` says so. Ticked
+  recordings go in `recordings/` (see [security](security.md#traces-and-screenshots)). The zip's name holds the
+  project, local start time, outcome, cases and environment (masked, cut to 60 characters) and the run id's
+  random ending.
+- "Why cases failed" shows one card per failed or errored case: the case title, one plain sentence on why it
+  failed, "Failed at:" with the title of the first step that failed or ended in an error, such as a timeout or
+  a failed click (left out when no step did) and, for this computer's own runs, "See screenshot" and "Open
+  browser recording". "Technical details" is closed at first and holds the case ID and the full stored error,
+  with local paths hidden. A case that passed in the automatic retry says: "This test failed, then passed when it ran again. The problem may come and go. If it keeps
+  happening, tell the person who maintains these tests."
+- The sentence comes from `sta_fw.failure_reasons`, a table of rules where the first match wins. A rule uses only
+  wording the error itself proves: a person's sign-in hand-over and how it ended, a failure while getting ready,
+  a site that could not be reached (a refused, reset or timed-out connection, a name that does not resolve, no
+  network, an unreachable address; a redirect loop or an aborted page did answer), the case's time limit, a
+  page that did not load in time, the expected and the shown value of a check (an element's text, value or
+  count, the page address, the page title, or a check with its own message; never a "not" check, and never a
+  pattern or a list, which Playwright prints as code), an item that was not on the page, a button or field
+  that was switched off, and a failure while cleaning up. Anything else gets "This test failed, and we could
+  not tell why." The note that a step screenshot could not be taken is ignored. The run report shows the same sentence above "Failure details",
+  which sits in a closed "Technical details" section; the report works it out when it is written, so `run.json`
+  carries no extra field.
+- Import problems carry a plain next step ahead of their stored reason.
 - Clean up takes a scope and date in the machine's time zone. The cutoff is local midnight at the start of
   that date, expressed as a UTC instant. See [Clean up](#clean-up) for the API's cutoff options.
 - Preview shows the [cleanup plan](#clean-up), including the count, size and reasons for skipped candidates.
@@ -1074,6 +1139,8 @@ HTTP client to keep cookies from passing between apps or environments.
 | Published `report.html` and Allure report | A private copy verified after copying, with `report.html` screenshots |
 | Report from an unpublished local run | The staged report in the work folder |
 | Saved trace | The trace in the work folder, only for this machine's own runs |
+| Failure screenshot | `artifacts/` of the run in the work folder, only for this machine's own runs |
+| Run folder | The platform's file manager, at the published run folder or the local run folder |
 
 ### Insights page (`/insights`)
 
@@ -1091,6 +1158,8 @@ HTTP client to keep cookies from passing between apps or environments.
   | Pass rate | The last N matching finished runs for the group (default 10) |
 - Variants count as one outcome per case per run. Skipped cases appear but do not count toward the pass rate.
   Stopped or interrupted runs keep their recorded outcomes.
+- Automatic retry runs (label starting with `auto_retry.RETRY_LABEL_PREFIX`) are left out, so a retry that
+  passes cannot hide the first failure.
 - Tables and case lists show 50 rows per page. Totals cover the whole selection. Filters are locked while a
   parameterised, read-only query runs off the event loop. That query reads the figures and the cases behind
   them together from one snapshot. Area and workflow grouping also looks up current titles.
@@ -1229,6 +1298,12 @@ framework end to end against the current code.
 from the selected environment's `secrets:` so it can mask every value a case reads. `UndeclaredSecretError`
 names the variable and environment file. See [Security](security.md).
 
+`write_dotenv_values` (used by Setup's "Passwords and keys") sets variables in the project's
+`.env`: a name already present is replaced where it stands and its repeats dropped, a new name is added at the
+end, and other lines stay as written. Values are single-quoted so python-dotenv reads them back exactly; a
+multi-line value, a name whose saved value spans several lines, an invalid name or a `.env` that is a link is
+refused. The file is replaced in one step.
+
 ## Accessibility
 
 `sta_fw.a11y.assert_accessible(page)` runs axe-core with the WCAG 2.2 A and AA rule tags. A failure names the page
@@ -1269,6 +1344,9 @@ Tests marked `windows` exercise Windows-only APIs and skip on other platforms.
 | Visible browser by default | A person sees the run and can finish a sign-in step that code must not do. Hidden runs fail fast instead of waiting for nobody |
 | Waiting files in the run's folder | The dashboard and the case are separate processes with no other channel. Files need no new service, stay local and vanish with the wait |
 | Saved sign-ins opt-in per app | A case that tests the sign-in page itself must start signed out |
+| Automatic retry as a separate run | A retry inside the same pytest session would overwrite the first attempt's steps, screenshots and traces. A run of its own keeps both attempts and reuses "Run failed cases again" |
+| Readable names on shared zips, not on run folders | The run id keys the database, run.json and every synced copy; renaming folders would break import |
+| Passwords saved to `.env` | `.env` is per computer and ignored by git, so a tester's values never reach the shared project files |
 | Optional Allure export | Gives teams a second report. `allure-pytest` would record cases twice and can attach unmasked output and logs |
 
 Playwright also records debugging traces and includes an API request client. Selenium is an option only for a site

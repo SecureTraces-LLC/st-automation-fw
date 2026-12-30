@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,17 +14,30 @@ from nicegui import run, ui
 
 from sta_fw.cleanup import CleanupError, CleanupPlan, CleanupScope, apply_cleanup, plan_cleanup
 from sta_fw.config import Project
-from sta_fw.dashboard.catalogue_store import load_cases_snapshot
-from sta_fw.dashboard.display import format_case_counts, format_local_time
+from sta_fw.dashboard.auto_retry import flaky_cases
+from sta_fw.dashboard.catalogue_store import load_cases_snapshot, read_current_cases
+from sta_fw.dashboard.display import format_case_counts, format_local_time, hide_paths
 from sta_fw.dashboard.history_store import (
     HistoryFileError,
     HistoryRun,
     HistorySnapshot,
+    ImportIssue,
+    missing_tests,
     prepare_report_to_open,
     read_history,
     resolve_allure_report,
     resolve_trace,
     select_failed,
+)
+from sta_fw.dashboard.run_files import (
+    FailedCase,
+    is_on_this_computer,
+    read_failed_cases,
+    readable_run_name,
+    resolve_screenshot,
+    run_folder,
+    share_contents,
+    share_run,
 )
 from sta_fw.dashboard.run_summary import RunSummaryPanel
 from sta_fw.dashboard.sources import (
@@ -46,9 +60,9 @@ from sta_fw.dashboard.widgets import (
 )
 from sta_fw.database import DatabaseError, database_path
 from sta_fw.files import PathOutsideBaseError
-from sta_fw.folders import Folders
+from sta_fw.folders import Folders, downloads_folder
 from sta_fw.masking import Masker
-from sta_fw.publish import import_published_runs
+from sta_fw.publish import OTHER_PROJECT_REASON, import_published_runs
 from sta_fw.runs import current_machine
 
 _PAGE_SIZE = 20
@@ -62,6 +76,25 @@ _IMPORT_STATUS = {
     "damaged": "Files could not be verified",
     "conflict": "Two runs have the same ID",
 }
+# What a tester can do about each problem, in plain words; the stored reason follows as detail.
+_IMPORT_ADVICE = {
+    "syncing": (
+        "The run's files are still copying into the shared folder. This usually fixes itself; "
+        "select Refresh history in a few minutes."
+    ),
+    "damaged": (
+        "Some of the run's files are missing or were changed, so it cannot be shown. Ask the "
+        "person who ran it to share it again."
+    ),
+    "conflict": (
+        "Two different runs in the shared folder have the same ID. Ask the person who maintains "
+        "these tests to check the shared folder."
+    ),
+}
+_OTHER_PROJECT = "Belongs to another project"
+_OTHER_PROJECT_ADVICE = (
+    "This run belongs to another project, so it is not shown here. Open that project to see it."
+)
 _PANEL_CLASS = "sta-panel w-full"
 
 
@@ -73,6 +106,19 @@ class _HistoryView:
     allure_available: set[str]
     sync_failed: bool
     masker: Masker
+    failed_cases: dict[str, tuple[FailedCase, ...]]
+    missing_tests: dict[str, tuple[int, int]]
+
+
+def missing_tests_by_run(db_path: Path, run_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """Runs with tests no longer in the saved test list; none when that list cannot be read."""
+    try:
+        cases = read_current_cases(db_path)
+        if not cases:
+            return {}
+        return missing_tests(db_path, run_ids, {(case.case_id, case.variant_id) for case in cases})
+    except sqlite3.Error, OSError:
+        return {}
 
 
 def _load_view(project_root: Path, page: int, *, sync: bool) -> _HistoryView:
@@ -92,7 +138,38 @@ def _load_view(project_root: Path, page: int, *, sync: bool) -> _HistoryView:
         except OSError, ValueError:
             continue
         available.add(entry.run_id)
-    return _HistoryView(project, folders, snapshot, available, sync_failed, sources.masker)
+    failed: dict[str, tuple[FailedCase, ...]] = {}
+    for entry in snapshot.runs:
+        if entry.can_rerun:
+            flaky = flaky_cases(sources.db_path, entry.run_id)
+            failed[entry.run_id] = read_failed_cases(sources.db_path, entry, flaky)
+    missing = missing_tests_by_run(sources.db_path, [entry.run_id for entry in snapshot.runs])
+    return _HistoryView(
+        project, folders, snapshot, available, sync_failed, sources.masker, failed, missing
+    )
+
+
+def _issue_text(masker: Masker, issue: ImportIssue) -> str:
+    where = f"({issue.month}/{issue.run_id})"
+    if issue.reason == OTHER_PROJECT_REASON:
+        return masker.mask_whole(f"{_OTHER_PROJECT} {where}. {_OTHER_PROJECT_ADVICE}")
+    status = _IMPORT_STATUS.get(issue.state, issue.state.capitalize())
+    advice = _IMPORT_ADVICE.get(issue.state, "")
+    return masker.mask_whole(f"{status} {where}. {advice} Details: {issue.reason}").replace(
+        "  ", " "
+    )
+
+
+def _missing_tests_text(gone: int, total: int) -> str:
+    if total == 1:
+        return (
+            "The test in this run is no longer in this project. You can look at the results, "
+            "but it cannot be run again from here."
+        )
+    return (
+        f"{gone} of the {total} tests in this run are no longer in this project. You can look at "
+        "the results, but those tests cannot be run again from here."
+    )
 
 
 def _folder_count(count: int, kind: str = "run") -> str:
@@ -116,13 +193,50 @@ def _focus_heading(element: ui.element) -> None:
     focus(element)
 
 
+_MISSING_FILE = "Could not find the file. Refresh history before trying again."
+_UNVERIFIED_FILE = "Could not verify or find this run file. Refresh history for the latest details."
+
+
+async def open_run_file(
+    resolve: Callable[[], Path],
+    opener: Callable[[Path], None],
+    set_status: Callable[[str], None],
+    *,
+    missing: str = _MISSING_FILE,
+    unverified: str = _UNVERIFIED_FILE,
+) -> None:
+    """Open a run's file with this computer's app, off the event loop, and say how it went.
+
+    `missing` and `unverified` name the next step, which depends on the page that asks.
+    """
+
+    def open_from_disk() -> None:
+        opener(resolve())
+
+    try:
+        await run.io_bound(open_from_disk)
+    except FileNotFoundError:
+        set_status(missing)
+    except PathOutsideBaseError, HistoryFileError, ValueError:
+        set_status(unverified)
+    except OSError:
+        set_status("Could not open the file. Check that this computer has an app that can open it.")
+    else:
+        set_status("Asked this computer to open the file.")
+
+
 class _HistoryPage:
     def __init__(
-        self, project_root: Path, title: ui.label, file_opener: Callable[[Path], None]
+        self,
+        project_root: Path,
+        title: ui.label,
+        file_opener: Callable[[Path], None],
+        folder_opener: Callable[[Path], None],
     ) -> None:
         self.project_root = project_root
         self.title = title
         self.file_opener = file_opener
+        self.folder_opener = folder_opener
         self.view: _HistoryView | None = None
         self.busy = False
         self.rerun_buttons: list[ui.button] = []
@@ -131,6 +245,8 @@ class _HistoryPage:
     def build(self) -> None:
         with ui.element("div").classes("sta-page"):
             page_heading("History", "Review past runs, open reports, or run failed cases again.")
+            self.project_line = ui.label("").classes("font-semibold")
+            self.project_line.set_visibility(False)
             with ui.row().classes("items-center gap-3"):
                 self.refresh_button = ui.button("Refresh history", on_click=self.sync_history)
                 self.cleanup_button = ui.button("Clean up", on_click=self.open_cleanup).props(
@@ -204,9 +320,10 @@ class _HistoryPage:
             if self.status.is_deleted:
                 return
             self.view = view
-            set_project_title(
-                self.title, view.masker.mask_whole(view.project.settings.name), "History"
-            )
+            project_name = view.masker.mask_whole(view.project.settings.name)
+            set_project_title(self.title, project_name, "History")
+            self.project_line.set_text(f"Results for {project_name}")
+            self.project_line.set_visibility(True)
             self.render_runs(view)
             snapshot = view.snapshot
             offset = snapshot.page * _PAGE_SIZE
@@ -235,16 +352,9 @@ class _HistoryPage:
         if snapshot.issues:
             with self.issues_box:
                 heading("Problems opening shared runs", 3)
-                text_list(
-                    [
-                        view.masker.mask_whole(
-                            f"{_IMPORT_STATUS.get(issue.state, issue.state.capitalize())}"
-                            f" ({issue.month}/{issue.run_id}). "
-                            f"{issue.reason}"
-                        )
-                        for issue in snapshot.issues
-                    ]
-                ).classes("break-words w-full")
+                text_list([_issue_text(view.masker, issue) for issue in snapshot.issues]).classes(
+                    "break-words w-full"
+                )
         with self.runs_box:
             for entry in snapshot.runs:
                 self.render_run(view, entry)
@@ -277,6 +387,10 @@ class _HistoryPage:
             ui.label(f"Cases: {format_case_counts(entry.counts)}")
             ui.label(_SHARING_STATUS.get(entry.publish_state, entry.publish_state))
             ui.label(f"Run ID: {entry.run_id}").classes("sta-mono sta-detail")
+            if entry.run_id in view.missing_tests:
+                ui.label(_missing_tests_text(*view.missing_tests[entry.run_id])).classes(
+                    "break-words"
+                )
             with ui.row().classes("items-center gap-2"):
                 if entry.publish_state == "published" and entry.publication_issue:
                     ui.label("See Problems opening shared runs for details about this report.")
@@ -306,49 +420,252 @@ class _HistoryPage:
                     button.on("click", partial(self.rerun_failed, entry, button))
                     button.props["aria-label"] = f"Run failed cases again ({entry.run_id})"
                     self.rerun_buttons.append(button)
+            self.render_folder_actions(view, entry)
             if entry.run_id not in view.allure_available:
                 reason = mask(entry.allure_reason or "No report file found.")
                 ui.label(f"Allure report unavailable. {reason}").classes("sta-detail")
+            failed = view.failed_cases.get(entry.run_id, ())
+            if failed:
+                self.render_failed_cases(view, entry, failed)
             if entry.traces:
                 with ui.element("details").classes("w-full"):
-                    TextTag("summary", "Saved browser recordings (traces)").classes(
-                        "cursor-pointer py-1"
-                    )
+                    TextTag("summary", "Saved browser recordings").classes("cursor-pointer py-1")
                     with ui.column().classes("gap-2 w-full min-w-0"):
                         for trace in entry.traces:
                             self.file_button(
-                                f"Open recording {Path(trace).name}",
+                                f"Open browser recording {Path(trace).name}",
                                 entry,
                                 partial(resolve_trace, view.folders, entry, trace),
                             ).classes("max-w-full sta-mono")
 
+    def render_folder_actions(self, view: _HistoryView, entry: HistoryRun) -> None:
+        shared = entry.publish_state == "published" and not entry.publication_issue
+        if not shared and not is_on_this_computer(entry):
+            return
+        shareable = entry.publish_state != "files removed" and not (
+            entry.publish_state == "published" and entry.publication_issue
+        )
+        with ui.row().classes("items-center gap-2"):
+            button = ui.button(
+                "Open run folder", on_click=partial(self.open_run_folder, view.folders, entry)
+            )
+            button.props("outline")
+            button.props["aria-label"] = f"Open run folder ({entry.run_id})"
+            if shareable:
+                share_button = ui.button("Share this run").props("outline")
+                share_button.props["aria-label"] = f"Share this run as a zip file ({entry.run_id})"
+        if shareable:
+            panel = ui.element("section").classes(_PANEL_CLASS)
+            panel.set_visibility(False)
+            share_button.on("click", partial(self.open_share, view, entry, panel, share_button))
+
+    def render_failed_cases(
+        self, view: _HistoryView, entry: HistoryRun, cases: tuple[FailedCase, ...]
+    ) -> None:
+        with ui.element("details").classes("w-full").props("open"):
+            TextTag("summary", f"Why cases failed ({len(cases)})").classes("cursor-pointer py-1")
+            with ui.column().classes("gap-3 w-full min-w-0"):
+                if not is_on_this_computer(entry):
+                    ui.label(
+                        "Screenshots and browser recordings stay on the computer that ran the "
+                        "tests. Open the run report to see the shared screenshots."
+                    ).classes("sta-detail")
+                for case in cases:
+                    self.render_failed_case(view, entry, case)
+
+    def render_failed_case(self, view: _HistoryView, entry: HistoryRun, case: FailedCase) -> None:
+        mask = view.masker.mask_whole
+        with ui.element("article").classes("sta-case-card"):
+            TextTag("h5", mask(case.title)).classes("font-semibold break-words")
+            ui.label(mask(case.reason)).classes("break-words")
+            if case.failed_step:
+                ui.label(f"Failed at: {mask(case.failed_step)}").classes("break-words")
+            if case.passed_on_retry:
+                ui.label(
+                    "This test failed, then passed when it ran again. The problem may come and "
+                    "go. If it keeps happening, tell the person who maintains these tests."
+                ).classes("font-semibold break-words")
+            if case.screenshots or case.traces:
+                with ui.row().classes("items-center gap-2"):
+                    several = len(case.screenshots) > 1
+                    for number, shot in enumerate(case.screenshots, start=1):
+                        self.file_button(
+                            f"See screenshot {number}" if several else "See screenshot",
+                            entry,
+                            partial(resolve_screenshot, view.folders, entry, case, shot),
+                            context=case.case_id,
+                        )
+                    for trace in case.traces:
+                        self.file_button(
+                            "Open browser recording",
+                            entry,
+                            partial(resolve_trace, view.folders, entry, trace),
+                            context=case.case_id,
+                        )
+            with ui.element("details").classes("w-full min-w-0"):
+                TextTag("summary", "Technical details").classes("cursor-pointer py-1")
+                case_name = case.case_id + (f", {case.variant_id}" if case.variant_id else "")
+                ui.label(f"Case ID: {mask(case_name)}").classes("sta-detail break-words")
+                if case.message:
+                    TextTag("pre", hide_paths(view.masker, case.message)).classes(
+                        "sta-detail whitespace-pre-wrap break-words"
+                    )
+
+    async def open_run_folder(self, folders: Folders, entry: HistoryRun) -> None:
+        try:
+            folder = await run.io_bound(run_folder, folders, entry)
+        except FileNotFoundError:
+            self.set_status("Could not find this run's folder. Refresh history and try again.")
+            return
+        except PathOutsideBaseError, HistoryFileError, ValueError, OSError:
+            self.set_status("This run's folder is not available on this computer.")
+            return
+        try:
+            await run.io_bound(self.folder_opener, folder)
+        except OSError:
+            self.set_status(f"Could not open the folder. You can find it here: {folder}")
+        else:
+            self.set_status("Opened the run folder in a new window.")
+
+    async def open_share(
+        self, view: _HistoryView, entry: HistoryRun, panel: ui.element, opener: ui.button
+    ) -> None:
+        if self.busy:
+            return
+        try:
+            contents = await run.io_bound(
+                share_contents, view.folders, entry, view.project.settings.name
+            )
+        except FileNotFoundError:
+            self.set_status(
+                "Could not find this run's report files. Refresh history and try again."
+            )
+            return
+        except PathOutsideBaseError, HistoryFileError, ValueError, OSError:
+            self.set_status(
+                "Could not verify this run's report files, so nothing can be shared. "
+                "Refresh history and try again."
+            )
+            return
+        if panel.is_deleted:
+            return
+        panel.clear()
+        with panel:
+            title = heading("Share this run", 4)
+            ui.label("The report is always included.")
+            screenshots = ui.checkbox("Screenshots", value=True)
+            screenshots.set_visibility(contents.screenshots)
+            recordings = ui.checkbox("Browser recordings", value=False)
+            recordings.set_visibility(contents.recordings)
+            ui.label(
+                "This file may include sensitive data, such as customer details. "
+                "Share it only with people who should see it."
+            ).classes("break-words")
+            warning = ui.label(
+                "Recordings can include a live sign-in. Someone who has the file could use "
+                "that account. Share them only with a developer you trust."
+            ).classes("font-semibold break-words")
+            warning.props('role="status" aria-live="polite"')
+            warning.set_visibility(False)
+            recordings.on_value_change(lambda event: warning.set_visibility(event.value is True))
+            with ui.row().classes("items-center gap-2"):
+                ui.button(
+                    "Save zip file",
+                    on_click=lambda: self.share(
+                        view,
+                        entry,
+                        panel,
+                        opener,
+                        screenshots=contents.screenshots and screenshots.value is True,
+                        recordings=contents.recordings and recordings.value is True,
+                    ),
+                )
+                ui.button("Cancel", on_click=lambda: self.close_share(panel, opener)).props(
+                    "outline"
+                )
+        panel.props["aria-labelledby"] = title.html_id
+        panel.set_visibility(True)
+        _focus_heading(title)
+
+    def close_share(self, panel: ui.element, opener: ui.button) -> None:
+        if panel.is_deleted:
+            return
+        panel.set_visibility(False)
+        panel.clear()
+        focus(opener)
+
+    async def share(
+        self,
+        view: _HistoryView,
+        entry: HistoryRun,
+        panel: ui.element,
+        opener: ui.button,
+        *,
+        screenshots: bool,
+        recordings: bool,
+    ) -> None:
+        if self.busy:
+            return
+        project_name = view.project.settings.name
+        stem = readable_run_name(entry, project_name, view.masker.mask_whole)
+        self.set_busy(True)
+        self.set_status("Making a zip file of this run…")
+        try:
+            target = await run.io_bound(downloads_folder)
+            zip_path = await run.io_bound(
+                partial(
+                    share_run,
+                    view.folders,
+                    entry,
+                    project_name,
+                    target,
+                    stem,
+                    screenshots=screenshots,
+                    recordings=recordings,
+                )
+            )
+        except FileNotFoundError:
+            self.set_status("Could not find this run's files. Refresh history and try again.")
+            return
+        except PathOutsideBaseError, HistoryFileError, ValueError:
+            self.set_status(
+                "Could not verify this run's files, so nothing was shared. "
+                "Refresh history and try again."
+            )
+            return
+        except OSError:
+            self.set_status(
+                "Could not save the zip file. Check that your Downloads folder has free space."
+            )
+            return
+        finally:
+            self.set_busy(False)
+        self.close_share(panel, opener)
+        self.set_status(
+            f"Saved {zip_path.name} in your Downloads folder. "
+            "You can attach it to an email or a chat."
+        )
+        with contextlib.suppress(OSError):
+            await run.io_bound(self.folder_opener, zip_path.parent)
+
     def file_button(
-        self, label: str, entry: HistoryRun, resolve: Callable[[], Path], *, primary: bool = False
+        self,
+        label: str,
+        entry: HistoryRun,
+        resolve: Callable[[], Path],
+        *,
+        primary: bool = False,
+        context: str | None = None,
     ) -> ui.button:
         button = ui.button(label, on_click=partial(self.open_file, resolve))
         if not primary:
             button.props("outline")
-        button.props["aria-label"] = f"{label} ({entry.run_id})"
+        about = entry.run_id if context is None else f"{context}, {entry.run_id}"
+        button.props["aria-label"] = f"{label} ({about})"
         return button
 
     async def open_file(self, resolve: Callable[[], Path]) -> None:
-        def open_from_disk() -> None:
-            self.file_opener(resolve())
-
-        try:
-            await run.io_bound(open_from_disk)
-        except FileNotFoundError:
-            self.set_status("Could not find the file. Refresh history before trying again.")
-        except PathOutsideBaseError, HistoryFileError, ValueError:
-            self.set_status(
-                "Could not verify or find this run file. Refresh history for the latest details."
-            )
-        except OSError:
-            self.set_status(
-                "Could not open the file. Check that this computer has an app that can open it."
-            )
-        else:
-            self.set_status("Asked this computer to open the file.")
+        await open_run_file(resolve, self.file_opener, self.set_status)
 
     async def rerun_failed(self, entry: HistoryRun, opener: ui.button) -> None:
         if self.busy or self.view is None:
@@ -567,7 +884,10 @@ class _CleanupPanel:
 
 
 def render_history_page(
-    project_root: Path, render_shell: ShellRenderer, file_opener: Callable[[Path], None]
+    project_root: Path,
+    render_shell: ShellRenderer,
+    file_opener: Callable[[Path], None],
+    folder_opener: Callable[[Path], None],
 ) -> None:
     title = render_shell(active="history")
-    _HistoryPage(project_root, title, file_opener).build()
+    _HistoryPage(project_root, title, file_opener, folder_opener).build()

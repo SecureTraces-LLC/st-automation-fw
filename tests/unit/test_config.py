@@ -88,6 +88,8 @@ def test_loads_valid_project_and_applies_defaults(tmp_path: Path) -> None:
     assert s.eventually_within == timedelta(seconds=60)
     assert s.eventually_every == timedelta(seconds=2)
     assert s.case_timeout == timedelta(minutes=15)
+    # A second run can create an order or ticket twice, so retrying is opt-in.
+    assert s.retry_failed_cases is False
     assert s.screenshots_on_failure is True
     assert s.allure_report is True
     assert s.traces == "failed"

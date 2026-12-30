@@ -32,7 +32,12 @@ that tag.
   Call `reveal()` only where the value goes into a page or a header.
 - Agents never ask for, read, print or store real credentials. A run fails if it needs a credential the user
   has yet to set.
-- The framework stores no passwords. If a helper needs to store a password hash, it uses Argon2id (`argon2-cffi`).
+- Setup's "Passwords and keys" writes a typed value straight into the project's git-ignored `.env` on this
+  computer. The value travels only from the page to the local dashboard (which the request guard limits to this
+  user's browser), is never shown, sent back to the page or logged, and the input is cleared after the save. The
+  input is a password field that browsers are asked not to save. A value set by the computer's own settings is
+  listed but not editable there, because it would win over `.env` anyway.
+- Apart from that `.env` write, the framework stores no passwords. If a helper needs to store a password hash, it uses Argon2id (`argon2-cffi`).
   It uses bcrypt only if the target system requires it. Plaintext and fast hashes are forbidden.
 
 ## Child processes
@@ -207,6 +212,12 @@ and recorded project runs use the same trace settings. Saved traces stay in the 
 
 A teardown-only error can be reported after the fixture closes, so it can leave no trace in `failed` mode.
 The framework discards the other traces. It never publishes traces or puts them in reports.
+The one way a trace leaves the work folder is History's "Share this run" zip, and only when the person ticks
+"Browser recordings". That box starts unticked and is offered only for runs made on this computer that saved
+traces. Ticking it shows a warning that a recording can hold a live sign-in. Each trace is read through the
+same checks as opening it (`resolve_trace`: this computer's run, listed for the run, inside `traces/`, no links
+or reparse points) and goes into the zip's `recordings/` folder. Traces are not in the manifest, so no size or
+hash check applies to them. Traces still never go to the shared output folder.
 Text masking cannot remove sensitive data from screenshot pixels. Tag cases with sensitive screens
 `no_screenshots` unless the project sets `screenshots_on_failure: false`. Both settings leave trace retention intact.
 
@@ -304,6 +315,8 @@ autofill data if the person lets the browser keep them.
 
 ## Why it is this way
 
+- Recordings in a shared zip are opt-in and unticked at first: a developer sometimes needs one to see what
+  happened, but a trace can replay a signed-in session, so sharing one must be a choice made each time.
 - CI systems and vaults can set environment variables, which keep secrets out of git history.
 - pytest prints argument values on failure. A plain string password can end up in the report.
 - The app's UI and API exercise what users see and protect data through the app's own rules. Direct database

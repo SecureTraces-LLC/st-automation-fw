@@ -13,6 +13,7 @@ from nicegui import run, ui
 
 from sta_fw.config import CONFIG_READ_ERROR
 from sta_fw.dashboard.display import display_masker
+from sta_fw.dashboard.setup_editors import PasswordsPanel
 from sta_fw.dashboard.sources import DASHBOARD_TITLE, load_configuration
 from sta_fw.dashboard.widgets import ShellRenderer, focus, heading, page_heading, set_project_title
 from sta_fw.folders import Folders
@@ -141,6 +142,8 @@ def _render_results_rows(
                         buttons[fix.tool] = ui.button(
                             f"Fix {fix.tool}", on_click=partial(confirm, fix)
                         ).props("outline")
+                    elif result.setup_fix:
+                        ui.label(result.setup_fix)
                     else:
                         ui.label(
                             f"Run {result.fix} in a terminal."
@@ -291,6 +294,10 @@ def render_setup_page(
                 ).props("outline")
                 open_work_btn.set_visibility(False)
 
+        def report(message: str) -> None:
+            if not status_label.is_deleted:
+                status_label.set_text(message)
+
         async def load_checks() -> list[CheckResult]:
             nonlocal fix_buttons
             status_label.set_text("Checking this computer…")
@@ -317,6 +324,7 @@ def render_setup_page(
                 open_work_btn.set_visibility(False)
             fix_buttons = _render_results_rows(tbody, snapshot.results, confirm)
             status_label.set_text(summarize_checks(snapshot.results))
+            await passwords.refresh()
             return snapshot.results
 
         async def refresh_checks() -> None:
@@ -375,6 +383,9 @@ def render_setup_page(
                     with ui.element("th").props('scope="col"'):
                         ui.label(header_text)
             tbody = ui.element("tbody")
+
+        passwords = PasswordsPanel(project_root, refresh_checks, report)
+        passwords.build()
 
         # Defer the initial check pass until the page renders so the event loop stays responsive.
         ui.timer(0.05, refresh_checks, once=True)

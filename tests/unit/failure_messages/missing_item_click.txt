@@ -1,0 +1,35 @@
+page = <Page url='http://127.0.0.1:58085/'>
+
+    def test_missing_item_click(page):
+>       page.get_by_test_id("coupon").click(timeout=1500)
+
+test_capture.py:52: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\project\.venv\Lib\site-packages\playwright\sync_api\_generated.py:11227: in click
+    self._sync(
+C:\project\.venv\Lib\site-packages\playwright\_impl\locator.py:224: in click
+    return await self._frame.click(
+C:\project\.venv\Lib\site-packages\playwright\_impl\frame.py:575: in click
+    return await self._channel.click(
+C:\project\.venv\Lib\site-packages\playwright\_impl\channel_owner.py:394: in finish
+    raise e from None
+C:\project\.venv\Lib\site-packages\playwright\_impl\channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <playwright._impl.utils.zones.Zone object at 0x00000123E3085770>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x00000123E32A5C70>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.TimeoutError: Locator.click: Timeout 1500ms exceeded.
+E           Call log:
+E             - waiting for get_by_test_id("coupon")
+
+C:\project\.venv\Lib\site-packages\playwright\_impl\utils\zones.py:58: TimeoutError

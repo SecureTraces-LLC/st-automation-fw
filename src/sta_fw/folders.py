@@ -22,6 +22,7 @@ from sta_fw.secrets import read_dotenv
 
 FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 FOLDERID_LOCAL_APPDATA = "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"
+FOLDERID_DOWNLOADS = "{374DE290-123F-4565-9164-39C4925E467B}"
 
 _DRIVE_REMOTE = 4
 _MAX_FOLDER_NAME_LEN = 60
@@ -216,6 +217,19 @@ def documents_folder(
         return home / "Documents"
     xdg_docs = _read_xdg_documents_dir(home, environ)
     return xdg_docs if xdg_docs is not None else home / "Documents"
+
+
+def downloads_folder(
+    platform: str = sys.platform,
+    environ: Mapping[str, str] = os.environ,
+    known_folder: KnownFolderLookup | None = None,
+) -> Path:
+    """Where a shared run's zip goes: the folder people attach files from."""
+    if platform == "win32":
+        known = _call_known_folder(FOLDERID_DOWNLOADS, known_folder)
+        if known is not None:
+            return known
+    return _home_folder(platform, environ) / "Downloads"
 
 
 def local_app_data_folder(

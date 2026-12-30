@@ -51,11 +51,11 @@
 
 | Page | Requirements |
 |---|---|
-| Setup | Shows `OK`, `Warning` and `Failed` as text in a native results table. Passes axe at 320 px. |
+| Setup | Shows `OK`, `Warning` and `Failed` as text in a native results table. Passes axe at 320 px. In "Passwords and keys", Change moves focus to the password box, and Save or Cancel returns it to Change. Each box is a password field named by its secret, the environments that use it and its state ("Not set" or "Type a new value"); the dots for a saved value are hidden from screen readers. |
 | Cases | Reference key, reference value, app and last result use native selects. Tags use a checkbox fieldset. |
-| Run | If the focused Stop button disappears when a run ends, focus moves to the Run heading. |
+| Run | If the focused Stop button disappears when a run ends, focus moves to the Run heading. "Open run report" is a button that appears beside the "See it in History" link once the report exists; it does not take focus when it appears. |
 | Insights | When paging is needed (over 50 rows), a polite status line between Previous and Next announces the row range. |
-| History | The status line announces run ranges. The pager appears when there are more than 20 runs. |
+| History | The status line announces run ranges. The pager appears when there are more than 20 runs. "Results for <project name>" is plain text under the heading. A run's missing-tests note and the other-project problem are plain text in reading order. A section that opens ("Why cases failed", "Technical details", "Saved browser recordings") shows an arrow, pointing down once it is open; screen readers skip the arrow and announce the state. |
 | Switch project | Busy buttons use `aria-disabled` so focus stays. Opening a folder from the list moves focus to the Folders heading. Choosing a project moves focus to its confirmation heading; Cancel returns it to Folder path. |
 
 - **Cases.** Use expansion buttons with `aria-expanded` and separate selection checkboxes. NiceGUI's tickable
@@ -78,6 +78,10 @@
 - **Insights.** A keyboard user can open the cases behind a number in the table.
 - **History.** The pager shows `Page X of Y` between Previous page and Next page.
   A keyboard user can open, confirm and close the Clean up and re-run panels.
+- **Share this run.** The panel is a `section` named by its "Share this run" heading (level 4), and focus moves to
+  that heading when it opens. Screenshots and Browser recordings are checkboxes named by their own labels. The
+  recordings warning appears in a polite `role="status"` line when that box is ticked. Cancel and a saved zip
+  close the panel and return focus to "Share this run". Passes axe at full width and at 320 px.
 
 ## Why it is this way
 

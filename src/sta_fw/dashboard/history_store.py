@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -94,6 +94,36 @@ def _saved_traces(conn: sqlite3.Connection, runs: Collection[sqlite3.Row]) -> di
     return traces
 
 
+_FINISHED_RUNS = (
+    "SELECT runs.*, EXISTS (SELECT 1 FROM published_run_issues AS issue"
+    " WHERE issue.run_id = runs.run_id AND issue.month ="
+    " substr(runs.run_id, 1, 4) || '-' || substr(runs.run_id, 5, 2)) AS publication_issue,"
+    " EXISTS (SELECT 1 FROM results WHERE results.run_id = runs.run_id"
+    " AND results.status IN ('failed', 'error')) AS can_rerun"
+    " FROM runs WHERE state != 'running' AND finished_at IS NOT NULL"
+)
+
+
+def _history_run(row: sqlite3.Row, traces: Iterable[str]) -> HistoryRun:
+    stamp = datetime.fromisoformat(row["started_at"])
+    return HistoryRun(
+        run_id=row["run_id"],
+        started_at=stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp,
+        state=row["state"],
+        selection=row["selection"],
+        environment=row["environment"],
+        machine=row["machine"],
+        source=row["source"],
+        counts=tuple((label, row[column]) for label, column in _COUNTS),
+        publish_state=row["publish_state"],
+        allure_reason=row["allure_report_reason"],
+        traces=tuple(dict.fromkeys(traces)),
+        publication_issue=bool(row["publication_issue"]),
+        can_rerun=bool(row["can_rerun"]),
+        run_json_sha256=row["run_json_sha256"],
+    )
+
+
 def read_history(db_path: Path, *, page: int = 0, size: int = 20) -> HistorySnapshot:
     if size < 1:
         raise ValueError("History page size must be positive")
@@ -109,13 +139,8 @@ def read_history(db_path: Path, *, page: int = 0, size: int = 20) -> HistorySnap
         )
         page = min(max(0, page), max(0, (total - 1) // size))
         rows = conn.execute(
-            "SELECT runs.*, EXISTS (SELECT 1 FROM published_run_issues AS issue"
-            " WHERE issue.run_id = runs.run_id AND issue.month ="
-            " substr(runs.run_id, 1, 4) || '-' || substr(runs.run_id, 5, 2)) AS publication_issue,"
-            " EXISTS (SELECT 1 FROM results WHERE results.run_id = runs.run_id"
-            " AND results.status IN ('failed', 'error')) AS can_rerun"
-            " FROM runs WHERE state != 'running' AND finished_at IS NOT NULL"
-            " ORDER BY utc_timestamp(started_at) DESC, run_id DESC LIMIT ? OFFSET ?",
+            _FINISHED_RUNS
+            + " ORDER BY utc_timestamp(started_at) DESC, run_id DESC LIMIT ? OFFSET ?",
             (size, page * size),
         ).fetchall()
         traces = _saved_traces(conn, rows)
@@ -126,28 +151,20 @@ def read_history(db_path: Path, *, page: int = 0, size: int = 20) -> HistorySnap
                 " ORDER BY month DESC, run_id DESC"
             )
         )
-    runs = []
-    for row in rows:
-        stamp = datetime.fromisoformat(row["started_at"])
-        runs.append(
-            HistoryRun(
-                run_id=row["run_id"],
-                started_at=stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp,
-                state=row["state"],
-                selection=row["selection"],
-                environment=row["environment"],
-                machine=row["machine"],
-                source=row["source"],
-                counts=tuple((label, row[column]) for label, column in _COUNTS),
-                publish_state=row["publish_state"],
-                allure_reason=row["allure_report_reason"],
-                traces=tuple(dict.fromkeys(traces.get(row["run_id"], ()))),
-                publication_issue=bool(row["publication_issue"]),
-                can_rerun=bool(row["can_rerun"]),
-                run_json_sha256=row["run_json_sha256"],
-            )
-        )
-    return HistorySnapshot(tuple(runs), issues, page, total)
+    runs = tuple(_history_run(row, traces.get(row["run_id"], ())) for row in rows)
+    return HistorySnapshot(runs, issues, page, total)
+
+
+def read_history_run(db_path: Path, run_id: str) -> HistoryRun | None:
+    """One finished run as History shows it, or None while it runs or when it is unknown."""
+    if not check_database_files(db_path):
+        return None
+    with closing(connect_readonly(db_path)) as conn:
+        row = conn.execute(_FINISHED_RUNS + " AND run_id = ?", (run_id,)).fetchone()
+        if row is None:
+            return None
+        traces = _saved_traces(conn, [row])
+    return _history_run(row, traces.get(run_id, ()))
 
 
 @dataclass(frozen=True)
@@ -168,6 +185,38 @@ def select_failed(db_path: Path, run_id: str, current: Collection[Pair]) -> Fail
             " ORDER BY r.case_id, r.variant_id",
             (run_id,),
         ).fetchall()
+    return _match_rows(rows, current, failed_only=True)
+
+
+def missing_tests(
+    db_path: Path, run_ids: Collection[str], current: Collection[Pair]
+) -> dict[str, tuple[int, int]]:
+    """For each run with tests no longer in `current`: how many are gone, of how many."""
+    if not run_ids or not check_database_files(db_path):
+        return {}
+    marks = ", ".join("?" for _ in run_ids)
+    with closing(connect_readonly(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT r.run_id, r.case_id, r.variant_id, r.status, runs.source"  # noqa: S608
+            f" FROM results AS r JOIN runs USING (run_id) WHERE r.run_id IN ({marks})"
+            " ORDER BY r.run_id, r.case_id, r.variant_id",
+            tuple(run_ids),
+        ).fetchall()
+    by_run: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for row in rows:
+        by_run[row["run_id"]].append(row)
+    counts = {}
+    for run_id, run_rows in by_run.items():
+        gone = len(_match_rows(run_rows, current, failed_only=False).missing)
+        if gone:
+            counts[run_id] = (gone, len(run_rows))
+    return counts
+
+
+def _match_rows(
+    rows: Sequence[sqlite3.Row], current: Collection[Pair], *, failed_only: bool
+) -> FailedSelection:
+    """Match a run's results to the current cases; imported path variants match by case."""
     placeholders = Counter(
         row["case_id"]
         for row in rows
@@ -182,7 +231,7 @@ def select_failed(db_path: Path, run_id: str, current: Collection[Pair]) -> Fail
     selected: list[Pair] = []
     missing: list[Pair] = []
     for row in rows:
-        if row["status"] not in ("failed", "error"):
+        if failed_only and row["status"] not in ("failed", "error"):
             continue
         pair: Pair = (row["case_id"], row["variant_id"])
         case_id, variant_id = pair
@@ -236,6 +285,14 @@ def _accepted_manifest(
     if entry.publish_state == "published" and digest != entry.run_json_sha256:
         raise HistoryFileError("The report's manifest differs from the accepted manifest")
     return snapshot
+
+
+def report_manifest(
+    folders: Folders, entry: HistoryRun, project_name: str
+) -> tuple[Path, Path, PublishedRun]:
+    """The base, the report folder below it and its accepted manifest, for reading report files."""
+    base, folder = _report_location(folders, entry)
+    return base, folder, _accepted_manifest(base, folder, entry, project_name)
 
 
 def resolve_allure_report(folders: Folders, entry: HistoryRun, project_name: str) -> Path:

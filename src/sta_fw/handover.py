@@ -340,8 +340,38 @@ class CaseLink:
         return text if masker is None else masker.mask_whole(text)
 
 
+_NEEDS_A_PERSON = "Needs a person: "
+_FAILED_BY_A_PERSON = "Failed by a person while it waited: "
+_NOBODY_FINISHED_RE = re.compile(r"No one finished this within ([^:\n]+): ")
+
+type PersonOutcome = Literal["needed", "failed", "timed_out"]
+
+
 def needs_a_person(blocker: str) -> str:
-    return f"Needs a person: {blocker}. Run with a visible browser to finish it yourself"
+    return f"{_NEEDS_A_PERSON}{blocker}. Run with a visible browser to finish it yourself"
+
+
+def failed_by_a_person(blocker: str) -> str:
+    return f"{_FAILED_BY_A_PERSON}{blocker}"
+
+
+def nobody_finished(waited: str, blocker: str) -> str:
+    return f"No one finished this within {waited}: {blocker}"
+
+
+def person_outcome(message: str | None) -> tuple[PersonOutcome, str] | None:
+    """Which of the three hand-over endings a failure message holds, with how long it waited.
+
+    The waited time is empty except for "timed_out". None when no person was involved.
+    """
+    text = message or ""
+    if _NEEDS_A_PERSON in text:
+        return "needed", ""
+    if _FAILED_BY_A_PERSON in text:
+        return "failed", ""
+    if (match := _NOBODY_FINISHED_RE.search(text)) is not None:
+        return "timed_out", match.group(1).strip()
+    return None
 
 
 @contextlib.contextmanager
@@ -416,12 +446,8 @@ def wait_for_person(
             if answer == "continue":
                 return False
             if answer == "fail":
-                pytest.fail(
-                    link.mask(f"Failed by a person while it waited: {blocker}"), pytrace=False
-                )
+                pytest.fail(link.mask(failed_by_a_person(blocker)), pytrace=False)
             if clock() >= ends:
                 waited = format_duration(limit)
-                pytest.fail(
-                    link.mask(f"No one finished this within {waited}: {blocker}"), pytrace=False
-                )
+                pytest.fail(link.mask(nobody_finished(waited, blocker)), pytrace=False)
             page.wait_for_timeout(POLL_MS)

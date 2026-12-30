@@ -20,6 +20,7 @@ from sta_fw.browser_modes import (
 )
 from sta_fw.config import BrowserMode, ConfigError, Project
 from sta_fw.dashboard import sign_in_browser
+from sta_fw.dashboard.auto_retry import RETRIES, is_retry_label, plan_retry
 from sta_fw.dashboard.catalogue_store import (
     CaseRow,
     Pair,
@@ -28,6 +29,7 @@ from sta_fw.dashboard.catalogue_store import (
 )
 from sta_fw.dashboard.display import display_masker, hide_paths
 from sta_fw.dashboard.run_store import RUNS
+from sta_fw.dashboard.sources import load_page_sources
 from sta_fw.dashboard.widgets import (
     heading,
     labelled_number,
@@ -48,7 +50,7 @@ from sta_fw.runner import (
 from sta_fw.runs import is_run_id
 
 _LOG = logging.getLogger(__name__)
-_TRACES_NOTE = "Browser recordings (traces) stay on this computer."
+_TRACES_NOTE = "Browser recordings stay on this computer."
 _SCREENSHOTS_NOTE = "Screenshots of failures are shared in the output folder."
 _SHOWN_NOTE = (
     "The browser shows while cases run. When a sign-in needs a person (a code, a passkey or a "
@@ -60,8 +62,8 @@ _SIGN_IN_PROFILE_NOTE = (
     "once; close it before you start the run."
 )
 _MY_BROWSER_SESSIONS_NOTE = (
-    "Cases run in your own Edge or Chrome. Traces and screenshots of failed cases can hold your "
-    "own sessions."
+    "Cases run in your own Edge or Chrome. Browser recordings and screenshots of failed cases can "
+    "hold your own sessions."
 )
 _SIGN_IN_POLL_INTERVAL_S = 1.0
 
@@ -69,6 +71,24 @@ _SIGN_IN_POLL_INTERVAL_S = 1.0
 async def _release_finished_run(run_id: str) -> None:
     while RUNS.get(run_id) is not None:
         await asyncio.sleep(1)
+
+
+async def _retry_failed_when_done(run_id: str, request: RunRequest) -> None:
+    """Once the run has ended, start one run of the cases that failed in it."""
+    await _release_finished_run(run_id)
+    if RUNS.closing:
+        return
+    try:
+        sources = await run.io_bound(load_page_sources, request.project_root)
+        retry = await run.io_bound(plan_retry, request, run_id, sources.db_path)
+        if retry is None:
+            return
+        started = await run.io_bound(RUNS.start, start_run, retry)
+    except Exception as exc:
+        _LOG.warning("Starting the automatic retry failed: %s", type(exc).__name__)
+        return
+    RETRIES.add(run_id, started.run_id)
+    await _release_finished_run(started.run_id)
 
 
 def _parse_limit(raw: str) -> int | None:
@@ -108,6 +128,7 @@ class RunSummaryPanel:
         self.missing = missing
         self.user_limit_text = str(project.settings.parallel_limit)
         self.user_show_browser = project.settings.show_browser
+        self.retry_failed = project.settings.retry_failed_cases and not is_retry_label(label)
         self._syncing_controls = False
         self.starting = False
         self.launching_sign_in = False
@@ -173,6 +194,17 @@ class RunSummaryPanel:
             value=self.effective_show_browser,
             on_change=lambda event: self.set_show_browser(bool(event.value)),
         )
+        self.retry_box = ui.checkbox(
+            "If tests fail, run them once more to see if they fail again",
+            value=self.retry_failed,
+            on_change=lambda event: setattr(self, "retry_failed", bool(event.value)),
+        )
+        self.retry_note = ui.label(
+            "Tests that create orders or other records will create them again."
+        ).classes("sta-detail")
+        self.retry_box.props["aria-describedby"] = self.retry_note.html_id
+        self.retry_box.set_visibility(not is_retry_label(self.label))
+        self.retry_note.set_visibility(not is_retry_label(self.label))
         self.details = ui.column().classes("gap-2 sta-run-notes")
         with ui.row().classes("items-center gap-3") as self.sign_in_box:
             self.sign_in_button = ui.button(
@@ -209,6 +241,8 @@ class RunSummaryPanel:
         finally:
             self._syncing_controls = False
         self.show_browser_box.set_enabled(not self.starting and not is_my_browser)
+        # A case in your own browser needs you there; it is not retried behind your back.
+        self.retry_box.set_enabled(not self.starting and not is_my_browser)
         self.sign_in_box.set_visibility(self.browser_mode == "sign_in_profile")
 
     def _sync_sign_in_controls(self) -> None:
@@ -427,7 +461,14 @@ class RunSummaryPanel:
             _LOG.warning("Starting a run failed: %s", type(exc).__name__)
             self.show_error("Check Setup, then try again.", None)
             return
-        background_tasks.create(_release_finished_run(started.run_id), name="Release finished run")
+        if self.retry_failed and not runs_one_shown_case(self.browser_mode):
+            background_tasks.create(
+                _retry_failed_when_done(started.run_id, request), name="Retry failed cases"
+            )
+        else:
+            background_tasks.create(
+                _release_finished_run(started.run_id), name="Release finished run"
+            )
         if not self.status.is_deleted:
             self.status.set_text(f"Run {started.run_id} started.")
         self.client.open(f"/run/{started.run_id}")
@@ -451,6 +492,7 @@ class RunSummaryPanel:
         self.browser_select.props.set_bool("disabled", not enabled)
         self.limit_input.props.set_bool("disabled", not enabled or is_my_browser)
         self.show_browser_box.set_enabled(enabled and not is_my_browser)
+        self.retry_box.set_enabled(enabled and not is_my_browser)
         if enabled:
             self._sync_sign_in_controls()
         else:

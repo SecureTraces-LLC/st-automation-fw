@@ -14,9 +14,10 @@ Do this once per computer.
 3. **Get the project folder.** Either clone the project's repository, or copy the project folder your engineers
    share. Copy it to a folder on your own computer, not into OneDrive or a network folder.
 4. **Get the secret values** your team uses for the test environments, such as test account passwords. Ask the
-   engineers which names you need. Put them in a file named `.env` in the project folder, one `NAME=value` per
-   line, or set them once as user environment variables on your computer. Environment variables keep working
-   when you replace the project folder with a newer copy. Never share these values in chat or email.
+   engineers which ones you need. You enter them on the dashboard's **Setup** page (see
+   [Enter passwords on Setup](#enter-passwords-on-setup)), or set them once as user environment variables on
+   your computer. Environment variables keep working when you replace the project folder with a newer copy.
+   Never share these values in chat or email.
 
 ## Start the dashboard
 
@@ -29,6 +30,20 @@ window closes the dashboard.
 
 On the **Setup** page, every check should read **OK**. If a tool is missing, choose its **Fix** button. If a check
 fails for another reason, its "What to do" column says how to fix it; choose **Check again** afterwards.
+
+### Enter passwords on Setup
+
+**Passwords and keys** on the **Setup** page lists every password and key the test environments need, and which
+environments use each one.
+
+1. A name that is **Not set** has an empty box. Type the value, then choose **Save**.
+2. A saved value shows as **Saved** with dots in place of the value. The dashboard never shows it again, even to
+   you. To replace it, choose **Change**, type the new value and choose **Save**; **Cancel** keeps the saved
+   value.
+3. The value is saved only on this computer, in the project's `.env` file, which is never shared.
+
+A name that says **Set by this computer's settings** comes from a user environment variable. Change it there, not
+on Setup, because that value wins over the one Setup would save.
 
 ## Open another project
 
@@ -51,9 +66,14 @@ can close the old tab. Wait for a run to end, or stop it, before you switch.
 3. In **Review run**, choose the **Environment**, such as `qa`. **Cases at once** sets how many cases run in
    parallel; the default is fine. Leave **Show the browser while cases run** ticked when you are at the computer,
    so you can finish a sign-in step if one needs you.
+   **If tests fail, run them once more to see if they fail again** is not ticked unless your engineers turned it on.
+   Tick it only when the cases are safe to repeat: tests that create orders or other records will create them
+   again.
 4. Fix anything listed under "Problems to fix before starting", then choose **Start run**.
 
-The **Run** page shows each case as it runs and the step it is on. Choose **Stop** to end a run early.
+The **Run** page shows each case as it runs and the step it is on. Choose **Stop** to end a run early. When the
+run ends, **Open run report** opens its report as soon as the report is ready, and **See it in History** takes
+you to the run in History.
 
 ### Choose the browser
 
@@ -84,7 +104,7 @@ My browser:
 4. The run's tabs open in a tab group named "Automation: <project name>" and close when their case ends. Your own
    tabs stay open.
 
-Screenshots and trace files of failed cases then show your own browser, so they can hold your own sign-ins.
+Screenshots and browser recordings of failed cases then show your own browser, so they can hold your own sign-ins.
 
 #### If My browser does not connect
 
@@ -116,13 +136,42 @@ runs reuse the finished sign-in until the site signs it out.
 
 ## Read the results
 
-Open **History**. Each run shows when it started, what ran, the environment and the result counts.
+Open **History**. It shows "Results for" and the project's name, then each run: when it started, what ran, the
+environment and the result counts.
 
 - **Open run report** shows every case with its steps, how long each took, the failure message and a screenshot
   of the failure.
 - **Open Allure report** opens a second, more detailed report when the team has Allure set up.
 - **Run failed cases again** opens **Review run** with only the cases that failed or had errors. Choose
   **Start run** to run them again.
+- **Share this run** saves the run as a zip file you can attach to an email or a chat. See
+  [Share a run](#share-a-run).
+
+### Why a test failed
+
+**Why cases failed** lists each failed test with one sentence on what went wrong, for example
+`Expected "Total 12", but the page showed "Total 10".`, and **Failed at** with the step it was on. On runs made on
+this computer, **See screenshot** shows the page when it failed and **Open browser recording** replays the test.
+**Technical details** is closed at first; it holds the test's ID and the full error for the person who maintains
+these tests.
+
+If a test failed and then passed when it ran again, History says the problem may come and go. If it keeps
+happening, tell the person who maintains these tests.
+
+A run can say that some of its tests "are no longer in this project". Those tests were deleted or renamed after
+the run. You can still read their results, but they cannot be run again from here. A shared run from a project
+with another name is not shown; open that project to see it.
+
+### Share a run
+
+1. Choose **Share this run** on the run in History.
+2. The report is always included. **Screenshots** is ticked. **Browser recordings** is not ticked and shows only
+   for runs made on this computer.
+3. Choose **Save zip file**. The dashboard says where it saved the file, normally your Downloads folder.
+
+The file may include sensitive data, such as customer details. Share it only with people who should see it.
+Recordings can include a live sign-in: someone who has the file could use that account. Tick **Browser
+recordings** only when a developer you trust asks for them.
 
 **Insights** shows pass rates by area, workflow, app, tag and reference, and the cases behind each number.
 
@@ -137,9 +186,10 @@ Open **History**. Each run shows when it started, what ran, the environment and 
 
 ## When something fails
 
-Tell the engineers which run and case failed: give the run's date and time from History and the case title and ID
-from the run report, and attach the run report's screenshot if it helps. Do not send trace files; they can contain
-passwords and cookies.
+Tell the person who maintains these tests which run and test failed: give the run's date and time from History
+and the sentence under the test's title. The easiest way is **Share this run**, which makes a zip with the
+report and its screenshots. Leave **Browser recordings** unticked unless a developer you trust asks for them;
+they can contain passwords and cookies.
 
 ## Getting a newer version of the tests
 

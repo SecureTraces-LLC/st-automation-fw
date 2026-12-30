@@ -303,6 +303,13 @@ def test_setup_page_accessible_initial_and_after_check_again(
     expect(
         page.get_by_text("Set: DEMO_SET_SECRET; missing: DEMO_MISSING_SECRET", exact=True)
     ).to_be_visible()
+    # The page has its own place to enter them, so it points there rather than at .env.
+    expect(
+        page.get_by_text(
+            'Enter DEMO_MISSING_SECRET under "Passwords and keys" on this page.', exact=True
+        )
+    ).to_be_visible()
+    expect(page.get_by_text("in the environment or .env", exact=False)).to_have_count(0)
 
     assert_readable_text(page)
     assert_accessible(page)
@@ -551,6 +558,32 @@ def test_setup_page_skip_link_and_keyboard_only_runs_checks(
     page.keyboard.press("Enter")
     _wait_for_recheck_cycle(page)
     expect(page.get_by_role("button", name="Check again")).to_be_focused()
+
+
+def test_every_control_reached_by_keyboard_shows_a_focus_ring(
+    page: Page,
+    dashboard_port: int,
+) -> None:
+    page.goto(f"http://127.0.0.1:{dashboard_port}/")
+    expect(page.get_by_role("status")).to_contain_text("checks:", timeout=_CHECKS_DONE_TIMEOUT_MS)
+
+    seen: list[tuple[str, str]] = []
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        label, style, tag = page.evaluate(
+            """() => {
+                const e = document.activeElement;
+                const s = getComputedStyle(e);
+                return [(e.getAttribute('aria-label') || e.textContent || '').trim(),
+                        s.outlineStyle + ' ' + s.outlineWidth, e.tagName];
+            }"""
+        )
+        if tag == "BODY" or (label, style) in seen:
+            break
+        seen.append((label, style))
+
+    assert any(label == "Check again" for label, _ in seen)
+    assert [label for label, style in seen if style != "solid 3px"] == []
 
 
 BAD_HTTP_HEADERS: dict[str, dict[str, str]] = {

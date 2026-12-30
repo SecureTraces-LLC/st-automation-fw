@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from nicegui import run, ui
 
+from sta_fw.dashboard.auto_retry import RETRIES
 from sta_fw.dashboard.display import format_case_counts, hide_paths
+from sta_fw.dashboard.history_page import open_run_file
+from sta_fw.dashboard.history_store import (
+    HistoryRun,
+    prepare_report_to_open,
+    read_history_run,
+    resolve_report,
+)
 from sta_fw.dashboard.run_store import (
     RUNS,
     StopOutcome,
@@ -48,6 +57,12 @@ from sta_fw.runs import current_machine, is_run_id, run_files_dir
 
 _LOG = logging.getLogger(__name__)
 _POLL_INTERVAL_S = 1.0
+# This page has no Refresh history button, so a report it cannot open points to the History link.
+_OPEN_FROM_HISTORY = 'Select "See it in History" to open it there.'
+# Planning a retry reads the catalogue, which can take a while on a large project.
+_RETRY_WAIT_POLLS = 120
+# The report is written after the cases finish, while the run is finalised.
+_REPORT_WAIT_POLLS = 120
 _NO_RUN = "No run is in progress. Go to Cases to start one."
 _NOT_A_RUN_ID = "This run link is invalid. Go to Cases to start a run."
 _PROCESS_ENDED = (
@@ -69,6 +84,18 @@ def _read_snapshot_at(db_path: Path, run_id: str) -> RunSnapshot | str | None:
         return HISTORY_READ_MESSAGE
 
 
+def _finished_report(sources: PageSources, run_id: str) -> HistoryRun | None:
+    """The finished run once its report exists, so the page offers it only then."""
+    entry = read_history_run(sources.db_path, run_id)
+    if entry is None:
+        return None
+    try:
+        resolve_report(sources.folders, entry)
+    except OSError:
+        return None
+    return entry
+
+
 def _counts_text(snapshot: RunSnapshot) -> str:
     counts = dict(snapshot.counts)
     return (
@@ -85,8 +112,12 @@ class _RunPage:
         title: ui.label,
         run_heading: ui.label,
         sources: PageSources | None = None,
+        file_opener: Callable[[Path], None] | None = None,
     ) -> None:
         self.project_root = project_root
+        self.file_opener = file_opener
+        self.sources = sources
+        self.report_entry: HistoryRun | None = None
         self.run_id = run_id
         self.title = title
         self.run_heading = run_heading
@@ -116,6 +147,17 @@ class _RunPage:
                 self.show_identity(self.title.text)
             self.stop_button = ui.button("Stop", on_click=self.stop).classes("self-start")
             self.stop_button.set_visibility(RUNS.get(self.run_id) is not None)
+            with ui.row().classes("items-center gap-3") as self.finished_actions:
+                self.report_button = ui.button("Open run report", on_click=self.open_report)
+                self.report_button.set_visibility(False)
+                page_link("See it in History", "/history")
+                self.retry_link = ui.link("", "#")
+                self.retry_link.set_visibility(False)
+            self.finished_actions.set_visibility(False)
+            self.retry_polls = 0
+            self.retry_timer = ui.timer(_POLL_INTERVAL_S, self.show_retry, active=False)
+            self.report_polls = 0
+            self.report_timer = ui.timer(_POLL_INTERVAL_S, self.show_report, active=False)
         with (
             ui.element("div")
             .classes("sta-table-wrap w-full")
@@ -152,6 +194,7 @@ class _RunPage:
             db_path = self.db_path
             if db_path is None:
                 sources = await run.io_bound(load_page_sources, self.project_root)
+                self.sources = sources
                 db_path = self.db_path = sources.db_path
                 self.masker = sources.masker
                 if not self.title.is_deleted:
@@ -226,6 +269,11 @@ class _RunPage:
         unrecorded_end = notes is not None and notes.end_note is not None
         if (snapshot.finished or unrecorded_end or abandoned) and not going:
             self.timer.deactivate()
+            self.finished_actions.set_visibility(snapshot.finished)
+            if snapshot.finished and self.file_opener is not None:
+                self.report_timer.activate()
+            if snapshot.finished and snapshot.state == "failed":
+                self.retry_timer.activate()
 
     def shown_end_notes(self, snapshot: RunSnapshot) -> EndNotes:
         notes = end_notes(snapshot, RUNS.end_notes(self.run_id))
@@ -264,6 +312,53 @@ class _RunPage:
                 if label.text != masked:
                     label.set_text(masked)
 
+    def show_retry(self) -> None:
+        self.retry_polls += 1
+        retry_id = RETRIES.get(self.run_id)
+        if retry_id is None:
+            if self.retry_polls >= _RETRY_WAIT_POLLS:
+                self.retry_timer.deactivate()
+            return
+        self.retry_timer.deactivate()
+        self.retry_link.set_text("Follow the automatic retry of the failed cases")
+        self.retry_link.props["href"] = f"/run/{retry_id}"
+        self.retry_link.set_visibility(True)
+        finished = self.last_status.rstrip()
+        if finished and not finished.endswith((".", "!", "?")):
+            finished += "."
+        self.set_status(
+            f"{finished} The failed cases are running once more to check whether they fail again."
+        )
+
+    async def show_report(self) -> None:
+        sources = self.sources
+        if sources is None or self.report_entry is not None:
+            return
+        self.report_polls += 1
+        if self.report_polls >= _REPORT_WAIT_POLLS:
+            self.report_timer.deactivate()
+        try:
+            entry = await run.io_bound(_finished_report, sources, self.run_id)
+        except sqlite3.Error, OSError, ValueError:
+            return
+        if entry is None or self.report_button.is_deleted:
+            return
+        self.report_timer.deactivate()
+        self.report_entry = entry
+        self.report_button.set_visibility(True)
+
+    async def open_report(self) -> None:
+        sources, entry, opener = self.sources, self.report_entry, self.file_opener
+        if sources is None or entry is None or opener is None:
+            return
+        await open_run_file(
+            lambda: prepare_report_to_open(sources.folders, entry, sources.project.settings.name),
+            opener,
+            self.set_status,
+            missing=f"Could not find this run's report. {_OPEN_FROM_HISTORY}",
+            unverified=f"Could not check this run's report. {_OPEN_FROM_HISTORY}",
+        )
+
     async def stop(self) -> None:
         if self.stopping or self.stop_button.props.get("aria-disabled") == "true":
             return
@@ -296,7 +391,12 @@ def _cases_link() -> None:
     page_link("Go to Cases", "/cases")
 
 
-def render_run_page(project_root: Path, render_shell: ShellRenderer, run_id: str | None) -> None:
+def render_run_page(
+    project_root: Path,
+    render_shell: ShellRenderer,
+    run_id: str | None,
+    file_opener: Callable[[Path], None] | None = None,
+) -> None:
     title = render_shell(active="run")
     with ui.element("div").classes("sta-page") as body:
         run_heading = page_heading(
@@ -304,7 +404,7 @@ def render_run_page(project_root: Path, render_shell: ShellRenderer, run_id: str
         ).props('tabindex="-1"')
         if run_id is not None:
             if is_run_id(run_id):
-                _RunPage(project_root, run_id, title, run_heading).build()
+                _RunPage(project_root, run_id, title, run_heading, file_opener=file_opener).build()
             else:
                 status_line(_NOT_A_RUN_ID)
                 _cases_link()
@@ -335,6 +435,6 @@ def render_run_page(project_root: Path, render_shell: ShellRenderer, run_id: str
                 return
             status.delete()
             with body:
-                _RunPage(project_root, chosen, title, run_heading, sources).build()
+                _RunPage(project_root, chosen, title, run_heading, sources, file_opener).build()
 
         ui.timer(0.05, find, once=True)

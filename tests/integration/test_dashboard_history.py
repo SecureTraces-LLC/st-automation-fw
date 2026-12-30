@@ -1,19 +1,26 @@
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from sta_fw.a11y import assert_accessible
 from sta_fw.config import load_project
+from sta_fw.dashboard.auto_retry import retry_label
 from sta_fw.dashboard.display import format_local_time
-from sta_fw.database import database_path, ensure_database, format_utc_timestamp
+from sta_fw.database import (
+    connect_database,
+    database_path,
+    ensure_database,
+    format_utc_timestamp,
+)
 from sta_fw.folders import Folders
 from sta_fw.publish import STAGED_DIRNAME, publish_run
 from sta_fw.runs import current_machine, run_files_dir
@@ -29,6 +36,8 @@ _RECENT = "20990101T000000Z_HOST_cccccc"
 _PENDING = "20261111T101500Z_HOST_dddddd"
 _ARRIVED = "20261112T101500Z_HOST_gggggg"
 _DAMAGED = "20261215T000000Z_TEAM_eeeeee"
+_CLOSED_ARROW = "▸"
+_OPEN_ARROW = "▾"
 _SYNCING = "20261214T000000Z_TEAM_ffffff"
 _LITERAL = "<script>History machine</script>"
 _PROJECT_FILES = {
@@ -175,7 +184,7 @@ def test_history_shows_imported_runs_and_issues_as_text_and_keeps_reports_off_ht
         expect(card.get_by_text(f"Run ID: {TEAM}")).to_be_visible()
         assert_readable_text(page)
         expect(page.locator("time[datetime]")).to_have_count(1)
-        expect(page.get_by_text("Saved browser recordings (traces)")).to_have_count(0)
+        expect(page.get_by_text("Saved browser recordings")).to_have_count(0)
         assert page.request.get(f"{url}/report.html").status == 404
         _check_wide_and_narrow(page)
         page.get_by_role("button", name=f"Open run report ({TEAM})").click()
@@ -397,3 +406,200 @@ def test_cleanup_confirms_and_reports_only_empty_month_folders(
             "Removed 1 of 1 month folders in the preview."
         )
         assert not month.exists()
+
+
+def _arrow(summary: Locator) -> str:
+    content = summary.evaluate("node => getComputedStyle(node, '::before').content")
+    return str(content).split("/")[0].strip().strip('"')
+
+
+def test_a_failed_case_card_names_the_reason_and_keeps_its_technical_details_closed(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    db_path = database_path(folders.work)
+    ensure_database(db_path)
+    seed_run(
+        db_path,
+        OWN,
+        machine=current_machine(),
+        publish_state="not published",
+        results=(("ORD-2", "small", "failed"), ("ORD-1", "", "passed")),
+    )
+    message = (Path(__file__).parents[1] / "unit/failure_messages/wrong_text.txt").read_text(
+        encoding="utf-8"
+    )
+    with closing(connect_database(db_path)) as conn:
+        conn.execute(
+            "UPDATE results SET case_title = 'The cart shows the right total',"
+            " failure_phase = 'case', failure_message = ? WHERE run_id = ? AND case_id = 'ORD-2'",
+            (message, OWN),
+        )
+        conn.execute(
+            "INSERT INTO steps (run_id, case_id, variant_id, step_order, title, started_at,"
+            " status, screenshots) VALUES (?, 'ORD-2', 'small', 1,"
+            " 'Open the cart and check the total', '2026-11-10T10:15:00Z', 'failed', '[]')",
+            (OWN,),
+        )
+    with _serve(tmp_path, folders) as url:
+        _open_history(page, url, "Showing runs 1 to 1 of 1")
+        card = page.get_by_role("article").filter(
+            has=page.get_by_role("heading", name="The cart shows the right total")
+        )
+        expect(
+            card.get_by_text('Expected "Total 12", but the page showed "Total 10".')
+        ).to_be_visible()
+        expect(card.get_by_text("Failed at: Open the cart and check the total")).to_be_visible()
+        expect(card.get_by_text("Case ID: ORD-2, small")).to_be_hidden()
+        assert_accessible(page)
+        # An arrow shows that a section opens, and turns once it is open.
+        why = page.locator("summary", has_text="Why cases failed")
+        details = card.locator("summary", has_text="Technical details")
+        assert _arrow(why) == _OPEN_ARROW
+        assert _arrow(details) == _CLOSED_ARROW
+
+        _tab_to(page, "Technical details")
+        page.keyboard.press("Enter")
+        assert _arrow(details) == _OPEN_ARROW
+        expect(card.get_by_text("Case ID: ORD-2, small")).to_be_visible()
+        expect(card.locator("pre")).to_contain_text("Actual value: Total 10")
+        _check_wide_and_narrow(page)
+
+
+def test_share_panel_starts_with_recordings_unticked_and_warns_when_they_are_ticked(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    _publish(tmp_path, folders, OWN, machine=current_machine())
+    with closing(connect_database(database_path(folders.work))) as conn:
+        conn.execute(
+            "INSERT INTO result_traces VALUES (?, 'ORD-1', '', 1, 'traces/cart.zip')", (OWN,)
+        )
+    trace = run_files_dir(folders.work, OWN) / "traces/cart.zip"
+    trace.parent.mkdir(parents=True, exist_ok=True)
+    trace.write_bytes(b"recording")
+    with _serve(tmp_path, folders) as url:
+        _open_history(page, url, "Showing runs 1 to 1 of 1")
+        _tab_to(page, f"Share this run as a zip file ({OWN})")
+        page.keyboard.press("Enter")
+        panel = page.get_by_role("region", name="Share this run")
+        expect(panel.get_by_role("heading", name="Share this run")).to_be_focused()
+        expect(panel.get_by_text("The report is always included.")).to_be_visible()
+        # This run has no screenshots, so there is nothing to choose there.
+        expect(panel.get_by_role("checkbox", name="Screenshots")).to_be_hidden()
+        recordings = panel.get_by_role("checkbox", name="Browser recordings")
+        expect(recordings).not_to_be_checked()
+        expect(panel.get_by_text("may include sensitive data")).to_be_visible()
+        warning = panel.get_by_text("Recordings can include a live sign-in.")
+        expect(warning).to_be_hidden()
+        _check_wide_and_narrow(page)
+
+        recordings.focus()
+        page.keyboard.press("Space")
+        expect(recordings).to_be_checked()
+        expect(warning).to_be_visible()
+        _check_wide_and_narrow(page)
+
+        _tab_to(page, "Cancel")
+        page.keyboard.press("Enter")
+        expect(panel).to_be_hidden()
+        expect(
+            page.get_by_role("button", name=f"Share this run as a zip file ({OWN})")
+        ).to_be_focused()
+
+
+def test_a_case_that_passed_when_it_ran_again_says_the_problem_may_come_and_go(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    db_path = database_path(folders.work)
+    ensure_database(db_path)
+    seed_run(
+        db_path,
+        OWN,
+        machine=current_machine(),
+        publish_state="not published",
+        results=(("ORD-1", "", "failed"),),
+    )
+    seed_run(
+        db_path,
+        _RECENT,
+        started_at="2026-11-10T10:30:00Z",
+        machine=current_machine(),
+        state="passed",
+        selection=retry_label(OWN),
+        publish_state="not published",
+        results=(("ORD-1", "", "passed"),),
+    )
+    with _serve(tmp_path, folders) as url:
+        _open_history(page, url, "Showing runs 1 to 2 of 2")
+        expect(
+            page.get_by_text(
+                "This test failed, then passed when it ran again. The problem may come and go. "
+                "If it keeps happening, tell the person who maintains these tests."
+            )
+        ).to_be_visible()
+        expect(page.get_by_text("Likely flaky", exact=False)).to_have_count(0)
+
+
+def test_history_names_its_project_and_explains_other_projects_and_missing_tests(
+    page: Page, tmp_path: Path, folders: Folders
+) -> None:
+    db_path = database_path(folders.work)
+    ensure_database(db_path)
+    seed_run(
+        db_path,
+        OWN,
+        machine=current_machine(),
+        publish_state="not published",
+        results=(
+            ("ORD-1", "", "passed"),
+            ("ORD-9", "", "failed"),
+            ("OLD-1", "", "passed"),
+            ("OLD-2", "", "passed"),
+        ),
+    )
+    seed_run(
+        db_path,
+        _PENDING,
+        started_at="2026-11-11T10:15:00Z",
+        machine=current_machine(),
+        state="passed",
+        publish_state="not published",
+        results=(("ORD-1", "", "passed"),),
+    )
+    other_root = tmp_path / "other"
+    shutil.copytree(tmp_path / "project", other_root / "project")
+    yaml = other_root / "project/automation.yaml"
+    yaml.write_text(
+        yaml.read_text(encoding="utf-8").replace("name: History", "name: Other"), encoding="utf-8"
+    )
+    _publish(
+        other_root,
+        Folders(folders.output_root, folders.output, other_root / "work"),
+        TEAM,
+    )
+    with _serve(tmp_path, folders) as url:
+        # Opening Cases saves the project's test list, which History compares runs with.
+        page.goto(f"{url}/cases")
+        expect(page.get_by_role("status")).to_contain_text("cases loaded", timeout=_TIMEOUT)
+        _open_history(page, url, "Showing runs 1 to 2 of 2")
+        expect(page.get_by_text("Results for History", exact=True)).to_be_visible()
+        missing = page.get_by_role("article").filter(has_text=f"Run ID: {OWN}")
+        expect(
+            missing.get_by_text(
+                "3 of the 4 tests in this run are no longer in this project. You can look at the "
+                "results, but those tests cannot be run again from here."
+            )
+        ).to_be_visible()
+        present = page.get_by_role("article").filter(has_text=f"Run ID: {_PENDING}")
+        expect(present.get_by_text("no longer in this project")).to_have_count(0)
+
+        page.get_by_role("button", name="Refresh history").click()
+        expect(page.get_by_role("status")).to_contain_text("Showing runs", timeout=_TIMEOUT)
+        expect(
+            page.get_by_text(
+                "This run belongs to another project, so it is not shown here. "
+                "Open that project to see it.",
+                exact=False,
+            )
+        ).to_be_visible()
+        expect(page.get_by_text("share it again", exact=False)).to_have_count(0)
+        _check_wide_and_narrow(page)

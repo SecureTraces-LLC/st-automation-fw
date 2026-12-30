@@ -66,7 +66,7 @@ can close the old tab. Wait for a run to end, or stop it, before you switch.
 3. In **Review run**, choose the **Environment**, such as `qa`. **Cases at once** sets how many cases run in
    parallel; the default is fine. Leave **Show the browser while cases run** ticked when you are at the computer,
    so you can finish a sign-in step if one needs you.
-   **If cases fail, run them once more to spot flaky ones** is not ticked unless your engineers turned it on.
+   **If tests fail, run them once more to see if they fail again** is not ticked unless your engineers turned it on.
    Tick it only when the cases are safe to repeat: tests that create orders or other records will create them
    again.
 4. Fix anything listed under "Problems to fix before starting", then choose **Start run**.

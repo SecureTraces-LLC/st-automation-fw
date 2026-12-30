@@ -195,7 +195,7 @@ class RunSummaryPanel:
             on_change=lambda event: self.set_show_browser(bool(event.value)),
         )
         self.retry_box = ui.checkbox(
-            "If cases fail, run them once more to spot flaky ones",
+            "If tests fail, run them once more to see if they fail again",
             value=self.retry_failed,
             on_change=lambda event: setattr(self, "retry_failed", bool(event.value)),
         )

@@ -82,6 +82,13 @@ def history_db(folders: Folders) -> Path:
         conn.execute(
             "INSERT INTO result_traces VALUES (?, 'ORD-2', 'small', 1, 'traces/cart.zip')", (OWN,)
         )
+        # A timeout or a failed click is stored as an error step, not a failed one.
+        conn.execute(
+            "INSERT INTO steps (run_id, case_id, variant_id, step_order, title, started_at,"
+            " status, screenshots) VALUES (?, 'ORD-1', '', 1, 'Place order',"
+            " '2026-11-10T10:15:00Z', 'error', '[]')",
+            (OWN,),
+        )
         conn.execute("UPDATE results SET failure_message = ? WHERE run_id = ?", (MISSING, TEAM))
     return db_path
 
@@ -99,6 +106,7 @@ def test_failed_cases_carry_evidence_only_for_runs_made_here(history_db: Path) -
         ("ORD-2", "obsolete"),
         ("ORD-2", "small"),
     ]
+    assert own_cases[0].failed_step == "Place order"
     cart = own_cases[2]
     assert cart.reason == "The page did not finish loading within 10 seconds."
     assert cart.failed_step == "Open cart"

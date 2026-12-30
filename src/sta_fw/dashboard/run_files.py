@@ -104,7 +104,7 @@ def read_failed_cases(
         if results:
             for row in conn.execute(
                 "SELECT case_id, variant_id, title FROM steps WHERE run_id = ?"
-                " AND status = 'failed' ORDER BY case_id, variant_id, step_order",
+                " AND status IN ('failed', 'error') ORDER BY case_id, variant_id, step_order",
                 (entry.run_id,),
             ):
                 failed_steps.setdefault((row["case_id"], row["variant_id"]), row["title"])

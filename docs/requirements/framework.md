@@ -1109,10 +1109,10 @@ HTTP client to keep cookies from passing between apps or environments.
   project, local start time, outcome, cases and environment (masked, cut to 60 characters) and the run id's
   random ending.
 - "Why cases failed" shows one card per failed or errored case: the case title, one plain sentence on why it
-  failed, "Failed at:" with the title of the step that failed (left out when no step failed) and, for this
-  computer's own runs, "See screenshot" and "Open browser recording". "Technical details" is closed at first
-  and holds the case ID and the full stored error, with local paths hidden. A case that passed in the automatic
-  retry says: "This test failed, then passed when it ran again. The problem may come and go. If it keeps
+  failed, "Failed at:" with the title of the first step that failed or ended in an error, such as a timeout or
+  a failed click (left out when no step did) and, for this computer's own runs, "See screenshot" and "Open
+  browser recording". "Technical details" is closed at first and holds the case ID and the full stored error,
+  with local paths hidden. A case that passed in the automatic retry says: "This test failed, then passed when it ran again. The problem may come and go. If it keeps
   happening, tell the person who maintains these tests."
 - The sentence comes from `sta_fw.failure_reasons`, a table of rules where the first match wins. A rule uses only
   wording the error itself proves: a person's sign-in hand-over and how it ended, a failure while getting ready,

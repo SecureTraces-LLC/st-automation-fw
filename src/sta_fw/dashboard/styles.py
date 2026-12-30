@@ -250,6 +250,12 @@ body [role="heading"].sta-folder-title { font-size: var(--sta-heading); }
 .sta-case-tree .q-item__section--side { padding-left: var(--sta-space-1); }
 .sta-case-tree .q-item__label { overflow-wrap: anywhere; line-height: 1.5 !important; }
 .sta-list { list-style: disc; padding-left: var(--sta-space-5); }
+/* The page styles hide the browser's own marker, so a section that opens looked like plain text.
+   The empty alternative text keeps screen readers off the arrow; they announce the state. */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "\\25B8" / ""; display: inline-block; width: 1.25em; }
+details[open] > summary::before { content: "\\25BE" / ""; }
 .sta-folder-list {
   display: flex;
   flex-direction: column;

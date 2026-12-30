@@ -55,7 +55,7 @@
 | Cases | Reference key, reference value, app and last result use native selects. Tags use a checkbox fieldset. |
 | Run | If the focused Stop button disappears when a run ends, focus moves to the Run heading. "Open run report" is a button that appears beside the "See it in History" link once the report exists; it does not take focus when it appears. |
 | Insights | When paging is needed (over 50 rows), a polite status line between Previous and Next announces the row range. |
-| History | The status line announces run ranges. The pager appears when there are more than 20 runs. "Results for <project name>" is plain text under the heading. A run's missing-tests note and the other-project problem are plain text in reading order. |
+| History | The status line announces run ranges. The pager appears when there are more than 20 runs. "Results for <project name>" is plain text under the heading. A run's missing-tests note and the other-project problem are plain text in reading order. A section that opens ("Why cases failed", "Technical details", "Saved browser recordings") shows an arrow, pointing down once it is open; screen readers skip the arrow and announce the state. |
 | Switch project | Busy buttons use `aria-disabled` so focus stays. Opening a folder from the list moves focus to the Folders heading. Choosing a project moves focus to its confirmation heading; Cancel returns it to Folder path. |
 
 - **Cases.** Use expansion buttons with `aria-expanded` and separate selection checkboxes. NiceGUI's tickable

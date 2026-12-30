@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from sta_fw.a11y import assert_accessible
 from sta_fw.config import load_project
@@ -36,6 +36,8 @@ _RECENT = "20990101T000000Z_HOST_cccccc"
 _PENDING = "20261111T101500Z_HOST_dddddd"
 _ARRIVED = "20261112T101500Z_HOST_gggggg"
 _DAMAGED = "20261215T000000Z_TEAM_eeeeee"
+_CLOSED_ARROW = "▸"
+_OPEN_ARROW = "▾"
 _SYNCING = "20261214T000000Z_TEAM_ffffff"
 _LITERAL = "<script>History machine</script>"
 _PROJECT_FILES = {
@@ -406,6 +408,11 @@ def test_cleanup_confirms_and_reports_only_empty_month_folders(
         assert not month.exists()
 
 
+def _arrow(summary: Locator) -> str:
+    content = summary.evaluate("node => getComputedStyle(node, '::before').content")
+    return str(content).split("/")[0].strip().strip('"')
+
+
 def test_a_failed_case_card_names_the_reason_and_keeps_its_technical_details_closed(
     page: Page, tmp_path: Path, folders: Folders
 ) -> None:
@@ -444,9 +451,15 @@ def test_a_failed_case_card_names_the_reason_and_keeps_its_technical_details_clo
         expect(card.get_by_text("Failed at: Open the cart and check the total")).to_be_visible()
         expect(card.get_by_text("Case ID: ORD-2, small")).to_be_hidden()
         assert_accessible(page)
+        # An arrow shows that a section opens, and turns once it is open.
+        why = page.locator("summary", has_text="Why cases failed")
+        details = card.locator("summary", has_text="Technical details")
+        assert _arrow(why) == _OPEN_ARROW
+        assert _arrow(details) == _CLOSED_ARROW
 
         _tab_to(page, "Technical details")
         page.keyboard.press("Enter")
+        assert _arrow(details) == _OPEN_ARROW
         expect(card.get_by_text("Case ID: ORD-2, small")).to_be_visible()
         expect(card.locator("pre")).to_contain_text("Actual value: Total 10")
         _check_wide_and_narrow(page)

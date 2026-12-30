@@ -1102,7 +1102,9 @@ HTTP client to keep cookies from passing between apps or environments.
   "Save zip file" zips the run's `run.json` and the files its manifest lists, each checked against the
   manifest's size and hash while it is written, into the user's Downloads folder, and "Cancel" closes the
   panel. A mismatch leaves no zip. Without screenshots the zip holds a `README.txt` saying the report's
-  screenshot links will not open; the report itself is never edited, since its hash is checked. Ticked
+  screenshot links will not open; the report itself is never edited, since its hash is checked. The Allure
+  report (`allure/index.html`) is one file with the screenshots stored inside it, so it is left out with them,
+  and `README.txt` says so. Ticked
   recordings go in `recordings/` (see [security](security.md#traces-and-screenshots)). The zip's name holds the
   project, local start time, outcome, cases and environment (masked, cut to 60 characters) and the run id's
   random ending.

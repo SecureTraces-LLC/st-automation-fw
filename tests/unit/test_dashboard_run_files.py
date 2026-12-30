@@ -258,6 +258,30 @@ def test_share_holds_exactly_the_ticked_files(
     assert not any(run_files_dir(folders.output, OWN).rglob("*recordings*"))
 
 
+@pytest.mark.parametrize("screenshots", [True, False])
+def test_share_leaves_out_the_allure_report_with_the_screenshots(
+    folders: Folders, history_db: Path, tmp_path: Path, screenshots: bool
+) -> None:
+    # The Allure report is one file with the screenshots stored inside it.
+    published = run_files_dir(folders.output, OWN)
+    _write(published / "report.html")
+    _write(published / "allure/index.html")
+    _write(published / PUBLISHED_SHOT)
+    _accept_manifest(history_db, published, allure=True, run_id=OWN, extra=(PUBLISHED_SHOT,))
+    _, own = _runs(history_db)
+
+    zipped = share_run(
+        folders, own, "Project", tmp_path / "Downloads", "readable-name", screenshots=screenshots
+    )
+    with zipfile.ZipFile(zipped) as archive:
+        names = sorted(archive.namelist())
+        if screenshots:
+            assert names == ["allure/index.html", PUBLISHED_SHOT, "report.html", "run.json"]
+        else:
+            assert names == ["README.txt", "report.html", "run.json"]
+            assert "Allure report" in archive.read("README.txt").decode("utf-8")
+
+
 def test_share_offers_only_what_the_run_has(folders: Folders, history_db: Path) -> None:
     published = run_files_dir(folders.output, TEAM)
     _write(published / "report.html")

@@ -25,6 +25,7 @@ from sta_fw.failure_reasons import failure_reason
 from sta_fw.files import check_unlinked_path, open_unlinked_file, unlinked_file
 from sta_fw.folders import Folders, safe_folder_name
 from sta_fw.publish import RUN_JSON_FILENAME
+from sta_fw.published_run import ALLURE_REPORT_FILENAME
 from sta_fw.runs import current_machine, run_files_dir
 
 _SCREENSHOT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
@@ -35,6 +36,9 @@ _README_FILENAME = "README.txt"
 _README_TEXT = (
     "Screenshots were left out of this file, so the screenshot links in report.html "
     "will not open.\n"
+)
+_README_ALLURE_TEXT = (
+    "The Allure report was left out too, because it holds the screenshots inside it.\n"
 )
 
 
@@ -236,13 +240,19 @@ def share_run(
                 manifest_path.lstat().st_size,
                 None if entry.publish_state != "published" else entry.run_json_sha256,
             )
+            left_out_allure = False
             for item in snapshot.manifest:
                 if not screenshots and item.path.startswith(_SCREENSHOTS_FOLDER):
+                    continue
+                # The Allure report is one file with every screenshot stored inside it.
+                if not screenshots and item.path == ALLURE_REPORT_FILENAME:
+                    left_out_allure = True
                     continue
                 source = unlinked_file(base, folder / item.path)
                 _add_verified(archive, source, base, item.path, item.size, item.sha256)
             if not screenshots:
-                archive.writestr(_README_FILENAME, _README_TEXT)
+                readme = _README_TEXT + (_README_ALLURE_TEXT if left_out_allure else "")
+                archive.writestr(_README_FILENAME, readme)
             for trace in traces:
                 with (
                     open_unlinked_file(trace, base=folders.work) as reader,
